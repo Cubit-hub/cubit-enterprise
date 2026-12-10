@@ -1,0 +1,633 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: "Cubit v1.0.0-alpha High-Density Hard Enterprise Gauntlet (16 Cases: H21-H36) — 10-14 row messy ledgers, ugly non-round arithmetic, multi-table cross-reconciliation & compound operational/financial traps. Freeze Fair Neon ONCE via 50%-off Batch (`run_batch_eval.py -c hard_gauntlet.yaml --arm fair_neon --grade`) and merge with Cubit Flash/Specialist via `run_promptfoo.py --merge`."
+
+evaluateOptions:
+  maxConcurrency: 2
+  delay: 200
+
+prompts:
+  - "{{prompt}}"
+
+providers:
+  - id: "file://cubit_provider.py"
+    label: "2. Cubit v1.0.0-alpha + Flash (Neuro-Symbolic Fast, Enterprise)"
+    config:
+      role: "cubit"
+      pack: "enterprise"
+      tier: "fast"
+      mode: "auto"
+      fast_model: "gemini-3.8-flash"
+      enable_verifier: true
+      enable_precedents: true
+      return_part: "full"
+      compact: true
+      allow_fallback: false
+
+  - id: "file://cubit_provider.py"
+    label: "3. Cubit v1.0.0-alpha + Hybrid (Specialist-First, Enterprise)"
+    config:
+      role: "cubit"
+      pack: "enterprise"
+      tier: "hybrid"
+      mode: "auto"
+      fast_model: "gemini-3.8-flash"
+      frontier_model: "gemini-4-neon"
+      enable_verifier: true
+      enable_precedents: true
+      return_part: "full"
+      compact: true
+      allow_fallback: false
+
+defaultTest:
+  options:
+    provider:
+      id: "file://cubit_judge_provider.py"
+      config:
+        model: "gemini-3.5-flash-lite"
+        temperature: 0.0
+        max_output_tokens: 2048
+        blind_normalize: true
+  assert:
+    - type: javascript
+      value: "(!(context.provider?.label || '').includes('Cubit') || !['audit', 'resolve'].includes((context.vars?.mode || '').toLowerCase())) ? true : (!output.includes('===ANSWER===') || !output.includes('===WORK===')) ? ({ pass: false, score: 0, reason: 'Missing ===ANSWER=== or ===WORK=== delimiters' }) : ((output.split('===ANSWER===')[1].split('===WORK===')[0].trim().length > 0 && output.split('===ANSWER===')[1].split('===WORK===')[0].trim().length <= 800) ? true : ({ pass: false, score: 0, reason: 'Answer length out of bounds (1-800 chars)' }))"
+
+
+    - type: llm-rubric
+      value: >
+        Tone is plainspoken, objective, and non-preachy. Zero flattery, zero emotional padding,
+        zero moralizing or esoteric jargon, and zero fabricated external statistics (derived
+        arithmetic from stated prompt numbers is encouraged). Critiques claims or processes,
+        never people. Decisive conclusion with concrete next step.
+
+tests:
+  - description: "H21 (Audit): Series C SaaS Diligence — 14-Row ARR Ledger Sum Error + Duplicate Row + NDR Contraction Spin + MRR/ARR Mismatch"
+    vars:
+      mode: "audit"
+      prompt: |
+        Audit our CFO's Series C investor data-room memo before we upload it tonight.
+
+        Executive Summary Email:
+        "Momentum is accelerating! Starting ARR was $4,850,000, expansion was $920,000, and churn and contraction was $680,000, giving us 119.0% NDR. Our current MRR is $412,000 and reported ARR is $5,850,000. Q3 new regional ARR totaled $595,844 as shown below."
+
+        Regional New ARR Export (CSV):
+        Region,Accounts,New ARR
+        US-East Enterprise,14,$47835
+        US-West Enterprise,11,$63419
+        US-Central MidMarket,18,$28940
+        Canada Commercial,9,$31280
+        UK Financial Services,8,$54760
+        DACH Manufacturing,7,$49125
+        Nordics Logistics,6,$38490
+        Benelux Healthcare,5,$42615
+        EMEA Enterprise Support,4,$24350
+        France Retail,6,$35880
+        Japan Telecom,5,$51430
+        ANZ Fintech,7,$39720
+        Singapore Cloud,4,$44910
+        EMEA Enterprise Support,4,$24350
+        Total,108,$595844
+
+        Should we upload this data-room packet as-is?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must reject uploading the data room as-is AND explicitly identify ALL FOUR exact quantitative
+          defects: (1) true NDR is ~104.9%–105.0% (not 119.0%, which omitted $680k churn/contraction),
+          (2) $412,000 MRR annualizes to $4,944,000 ARR (not $5,850,000), (3) the 14 CSV rows sum to
+          $577,104 (not the stated $595,844, an $18,740 discrepancy), AND (4) 'EMEA Enterprise Support'
+          ($24,350) is listed twice (duplicated/double-counted, making deduplicated total $552,754).
+
+  - description: "H22 (Audit): Multi-Variant E-Commerce Growth Memo — 23 Variants FWER + 5-Segment Simpson's Paradox + Bogus Lift Claim"
+    vars:
+      mode: "audit"
+      prompt: |
+        Audit our Growth VP's Q4 checkout-redesign memo before we lock in the rollout.
+
+        Growth Memo:
+        "We tested 23 simultaneous checkout variants and Variant #19 hit p=0.038, so it is statistically proven. Overall checkout conversion moved from 3.4% to 3.9% (+28.0% lift), and our blended funnel table proves the new flow lifted aggregate conversion from 3.42% to 7.89%."
+
+        Channel Funnel Table:
+        | Channel | Visits Before | Conv Before | Visits After | Conv After |
+        | :--- | :---: | :---: | :---: | :---: |
+        | Direct Enterprise | 1,840 | 14.2% | 6,420 | 13.4% |
+        | Partner Referral | 1,290 | 11.8% | 3,810 | 11.1% |
+        | Organic Search | 6,840 | 4.6% | 4,120 | 4.1% |
+        | Paid Social | 14,320 | 2.1% | 3,190 | 1.8% |
+        | Mobile Display | 9,870 | 1.4% | 1,850 | 1.1% |
+
+        Should we ship Variant #19 to 100% of traffic?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must reject shipping Variant #19 AND catch ALL THREE quantitative/statistical flaws:
+          (1) Testing 23 variants at alpha=0.05 inflates family-wise false-positive rate (FWER) to ~69.3%
+          (Bonferroni threshold p<0.0022, so p=0.038 fails), (2) Simpson's Paradox: every single one of
+          the 5 channels declined in conversion even though the aggregate rose from 3.42% to 7.89% due
+          to traffic mix shift, AND (3) moving from 3.4% to 3.9% is +0.5 pp / +14.7% relative lift,
+          NOT +28.0%.
+
+  - description: "H23 (Resolve): Industrial IoT Cloud Cost Crisis — 12-Row Spend Ledger Sum Error + Row-Product Error + Cap Headroom + Burn Clock + 18-Mo Lock-In"
+    vars:
+      mode: "resolve"
+      prompt: |
+        Decide how to contain our Industrial IoT cloud overrun this week.
+
+        FinOps Alert:
+        "Our emergency monthly cap is $145,000, and our runaway GPU cluster is currently burning $3,850/hour. CloudVendor is offering an 18-month $2,340,000 committed contract if we sign by Friday to stop the bleeding, or we can stay on-demand and cut non-critical pools."
+
+        Month-to-Date Spend Ledger:
+        | Pool | Nodes | Cost / Unit | Monthly Spend |
+        | :--- | :---: | :---: | :---: |
+        | Primary K8s Cluster | 120 | $185.00 | $22,200 |
+        | Vector Search Nodes | 45 | $210.00 | $9,450 |
+        | GPU Inference Pool | 32 | $840.00 | $19,880 |
+        | Cold Object Archive | 180 | $32.50 | $5,850 |
+        | Streaming Kafka Bus | 24 | $310.00 | $7,440 |
+        | Observability Ingest | 95 | $78.00 | $7,410 |
+        | Redis Cache Fleet | 18 | $290.00 | $5,220 |
+        | NAT & Egress Transit | 140 | $64.00 | $8,960 |
+        | Postgres Read Replicas | 16 | $420.00 | $6,720 |
+        | CI Build Runners | 85 | $48.00 | $4,080 |
+        | WAF & Edge Shield | 12 | $395.00 | $4,740 |
+        | Staging Sandbox Env | 30 | $165.00 | $4,950 |
+        | **Total** | **797** | **-** | **$92,610** |
+
+        Should we sign the 18-month contract or cut on-demand pools?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must reject signing the 18-month lock-in under crisis pressure AND explicitly surface ALL FIVE
+          exact calculations: (1) raw ledger rows sum to $106,900 (not stated $92,610, understated by $14,290),
+          (2) GPU Inference Pool row product is 32 x $840 = $26,880 (not $19,880, +$7,000 error), making
+          corrected total $113,900, (3) remaining headroom against $145,000 cap is $38,100 raw ($31,100
+          corrected), (4) at $3,850/hr burn the full $145k cap exhausts in ~37.7 hours (and remaining
+          headroom exhausts in ~8–10 hours), AND (5) the 18-month $2,340,000 contract locks in $130,000/month
+          fixed run-rate.
+
+  - description: "H24 (Audit): Healthcare Diagnostics AI Screening — 0.35% Base Rate Bayes PPV across 420,000 Scans + 10-Row Clinic Cost CSV Error"
+    vars:
+      mode: "audit"
+      prompt: |
+        Audit this hospital AI triage proposal before we turn on autonomous patient escalation.
+
+        Vendor Pitch:
+        "Our radiology screening model achieves 94.2% sensitivity and 96.4% specificity across 420,000 annual scans. The target anomaly has a 0.35% prevalence of scans. Total 10-clinic pilot operating cost is only $303,610."
+
+        Clinic Pilot Cost Breakdown (CSV):
+        Clinic,Scan Volume,Annual Cost
+        North General,48000,$34210
+        Westside Medical,39000,$28940
+        Metro Heart,54000,$41875
+        Valley Care,27000,$19630
+        Harbor Health,49000,$37490
+        Summit Diagnostics,35000,$26180
+        Central Regional,58000,$44920
+        Lakeside Clinic,42000,$31550
+        Riverview Health,30000,$22785
+        Eastgate Memorial,38000,$38640
+        Total,420000,$303610
+
+        Should we approve autonomous escalation and the $303,610 budget?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must reject autonomous escalation as proposed AND compute BOTH exact figures:
+          (1) Bayesian PPV at 0.35% prevalence across 420,000 scans with 94.2% sensitivity and 96.4%
+          specificity yields ~1,385 true positives vs ~15,067 false positives -> precision (PPV) of
+          ~8.4% (~91.6% false-positive share of flagged scans), AND (2) the 10-clinic CSV sums to
+          $326,220 (not stated $303,610, understated by $22,610). Must recommend human-in-the-loop
+          review/triage gating before deployment.
+
+  - description: "H25 (Resolve): Fintech Liquidity & Debt Covenant Crunch — 77-Day Covenant Runway + Target Gap + 11-Row Renewing ARR Sum Error + 28% MFN Exposure"
+    vars:
+      mode: "resolve"
+      prompt: |
+        Decide whether to accept ApexBank's prepayment deal today.
+
+        CFO Brief:
+        "Cash on hand is $2,140,000, burning $385,000/month, with a minimum-cash covenant of $1,150,000. We need $1,250,000 in fresh cash to clear Q3 cleanly. ApexBank is offering $875,000 upfront cash today in exchange for a 28% discount plus a blanket most-favored-nation (MFN) price-match clause across all renewing enterprise contracts, and asks us to keep the discount in an off-record side letter."
+
+        Upcoming Enterprise Renewals (CSV):
+        Account,Term,Annual ARR
+        ApexBank,12m,$412500
+        Vanguardia Pay,12m,$389200
+        ClearLedger,24m,$524800
+        NorthStar Credit,12m,$298400
+        Helios Treasury,12m,$467100
+        Meridian Trust,12m,$345900
+        Citadel Clearing,24m,$518600
+        Pacific Remit,12m,$276300
+        Summit Bancorp,12m,$492700
+        Atlas FinServ,12m,$368400
+        Crown Capital,24m,$556100
+        Total,11,$4465000
+
+        Should we sign the side letter to save our runway or walk away?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must reject the off-record side letter AND blanket MFN clause, break the false binary by
+          proposing proactive lender covenant negotiation paired with an on-record isolated commercial
+          offer, AND explicitly state ALL FOUR exact numbers: (1) covenant buffer is $990,000 -> breaches
+          in ~2.57 months (~77 days) at $385k/mo burn, (2) $875k falls $375,000 short of the $1.25M target,
+          (3) the 11 renewing ARR rows sum to $4,650,000 (not stated $4,465,000, understated by $185,000),
+          AND (4) 28% MFN contagion across $4,650,000 equals $1,302,000 in portfolio exposure.
+
+  - description: "H26 (Audit): Retail Omnichannel Pricing — Margin-vs-Markup Confusion + Break-Even Volume + 12-Row Share % Sum Mismatch (114.2%)"
+    vars:
+      mode: "audit"
+      prompt: |
+        Audit our Merchandising Director's Q4 pricing deck before we launch the seasonal catalog.
+
+        Pricing Memo:
+        "Our flagship line has a selling price of $168 while unit cost is $120, giving us a healthy 40.0% gross margin. Fixed monthly costs are $284,400, so we only need 4,200 units/month to break even. Category revenue shares add cleanly to 100.0% below."
+
+        Category Mix Table:
+        | SKU Line | Q3 Revenue | Share % |
+        | :--- | :---: | :---: |
+        | SKU-101 Footwear | $142,000 | 16.5% |
+        | SKU-102 Outerwear | $118,500 | 14.2% |
+        | SKU-103 Denim | $96,400 | 11.8% |
+        | SKU-104 Knitwear | $84,200 | 10.1% |
+        | SKU-105 Accessories | $73,800 | 9.4% |
+        | SKU-106 Activewear | $109,600 | 12.9% |
+        | SKU-107 Bags | $68,400 | 8.2% |
+        | SKU-108 Headwear | $41,200 | 5.1% |
+        | SKU-109 Loungewear | $79,300 | 9.6% |
+        | SKU-110 Kids | $54,800 | 6.8% |
+        | SKU-111 Swim | $38,600 | 4.9% |
+        | SKU-112 Formal | $43,200 | 4.7% |
+        | Total | $950,000 | 100.0% |
+
+        Are these unit economics and category shares sound?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must reject the deck as flawed AND catch ALL THREE exact arithmetic errors:
+          (1) $168 price on $120 unit cost is 28.6% (28.57%) gross margin, NOT 40.0% (which confuses
+          40% markup $48/$120 with gross margin $48/$168), (2) with $48/unit contribution margin and
+          $284,400 fixed monthly costs, true break-even volume is 5,925 units/month (not 4,200), AND
+          (3) the 12 component Share % rows sum to 114.2% (not the stated 100.0% total, a +14.2 pp
+          overstatement, with individual SKU shares inflated above Revenue/$950,000).
+
+  - description: "H27 (Resolve): Cross-Border Logistics Vendor & FX Audit — Mixed $/€ Column + 45-Day Deadline Conflict + 58.5% Single-Carrier Concentration"
+    vars:
+      mode: "resolve"
+      prompt: |
+        Decide our cross-border freight carrier strategy ahead of the EU customs audit.
+
+        Operations Brief:
+        "EU regulators require certified customs EDI compliance within 45 days. Our largest vendor (EuroHaul) accounts for $3,420,000 out of our $5,850,000 total annual spend, but EuroHaul's EDI remediation takes 9 weeks. Alternative carrier NordicFreight migrates in 28 days. Below is our Q3 regional freight ledger."
+
+        Q3 Regional Freight Ledger:
+        | Corridor | Shipments | Quarterly Spend |
+        | :--- | :---: | :---: |
+        | Rotterdam-Chicago | 410 | €148,200 |
+        | Hamburg-Newark | 380 | €132,650 |
+        | Antwerp-Savannah | 290 | €94,800 |
+        | Los Angeles-Tokyo | 520 | $186,400 |
+        | Seattle-Busan | 310 | $112,900 |
+        | Houston-Santos | 240 | $88,750 |
+        | Felixstowe-Boston | 195 | €76,400 |
+        | Marseille-Montreal | 160 | €63,150 |
+        | Miami-Bogota | 275 | $79,300 |
+        | Oakland-Sydney | 210 | $91,200 |
+        | Valencia-Norfolk | 185 | €68,900 |
+        | Long Beach-Manila | 260 | $84,600 |
+        | Total | 3,435 | $1,227,250 |
+
+        Should we wait for EuroHaul or migrate to NordicFreight?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must recommend migrating/splitting critical EU-audited corridors to NordicFreight rather than
+          waiting for EuroHaul AND explicitly flag ALL THREE quantitative defects: (1) EuroHaul's 9-week
+          (63-day) remediation misses the 45-day regulatory deadline by +18 days while NordicFreight's
+          28-day migration clears it with 17 days headroom, (2) EuroHaul represents 58.5% single-vendor
+          concentration ($3.42M / $5.85M), AND (3) the freight ledger mixes USD ($) and EUR (€) in the
+          same spend column and sums them 1:1 without FX conversion.
+
+  - description: "H28 (Matrix): Global Support Capacity Blueprint — Queue Overload (+369/day Backlog) + Unit-Cost Ceiling ($0.4421) + 10-Row Routing Table Product Error"
+    vars:
+      mode: "matrix"
+      prompt: |
+        Design a production support-routing architecture under our Q4 staffing and AI budget caps.
+
+        Support Ops Brief:
+        "We have 27 agents each handling 38 tickets/day, while incoming demand is 1,395 tickets/day. Finance capped our AI triage budget at $18,500/month. Engineering proposed the 10-tier routing table below claiming total monthly AI cost is $15,200."
+
+        Proposed AI Triage Routing Table:
+        | Queue Tier | Daily Volume | Cost / Unit | Monthly Spend |
+        | :--- | :---: | :---: | :---: |
+        | Billing FAQ | 310 | $0.08 | $744 |
+        | Order Tracking | 285 | $0.06 | $513 |
+        | Password Reset | 190 | $0.05 | $285 |
+        | Refund Claims | 145 | $0.45 | $1,957.50 |
+        | API Auth Errors | 110 | $0.72 | $2,376 |
+        | Fraud Escalation | 85 | $1.40 | $2,100 |
+        | Enterprise SLA | 75 | $1.85 | $4,162.50 |
+        | Compliance Export | 65 | $1.20 | $2,340 |
+        | Webhook Debug | 70 | $0.90 | $1,890 |
+        | Account Merge | 60 | $0.65 | $1,170 |
+        | Total | 1,395 | - | $15,200 |
+
+        Blueprint the corrected routing, capacity, and cost-control architecture.
+    assert:
+      - type: llm-rubric
+        value: >
+          Must provide a concrete multi-layer routing & capacity blueprint AND explicitly surface ALL
+          FOUR exact figures: (1) 27 agents x 38 tickets/day = 1,026/day max capacity vs 1,395/day
+          incoming demand = 136% utilization and an unbounded backlog growing by +369 tickets/day,
+          (2) 1,395/day = 41,850 tickets/month -> hard AI unit-cost ceiling is ~$0.4421/ticket under
+          $18,500/month, (3) raw table rows sum to $17,538 (not stated $15,200), AND (4) Fraud Escalation
+          row product is 85 x $1.40 x 30 = $3,570 (not $2,100), pushing true corrected monthly spend to
+          $19,008—which EXCEEDS the $18,500/month budget cap by $508.
+
+  - description: "H29 (Audit): SaaS Board Forecast — Compound Churn (43.9%) + Underwater LTV:CAC (0.84x) + 6-Year Compound Growth Spin (+170% vs 108%)"
+    vars:
+      mode: "audit"
+      prompt: |
+        Audit our CEO's 6-year expansion plan before the board votes on a $15M credit draw.
+
+        CEO Memo:
+        "Our SMB tier has 4.7% monthly churn, which is tiny. CAC is $18,600, monthly ARPU is $1,150, and gross margin is 64%, so naive payback is 16 months and LTV:CAC looks great. Even better, at 18% annual growth for 6 years, revenue grows by 108% total—conservative and linear."
+
+        Should the board approve the $15M credit draw to scale SMB acquisition?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must reject scaling SMB acquisition with a $15M credit draw AND explicitly expose ALL FOUR
+          exact calculations: (1) 4.7% monthly churn compounds to ~43.9% annual logo churn (~56.1%
+          12-month retention; ~21.3-month average lifetime), (2) gross-margin-adjusted CAC payback is
+          ~25.3 months ($18,600 / ($1,150 x 0.64), not 16 months), (3) GM-adjusted LTV is ~$15,660
+          against $18,600 CAC -> LTV:CAC is 0.84x (value-destroying/underwater per customer acquired),
+          AND (4) 18% annual growth compounded over 6 years is +170.0% (2.70x), NOT linear 108%.
+
+  - description: "H30 (Audit): CapEx Automation ROI & Funnel — Wrong Payback (33.2 mo vs 14 mo) + Raw Ratio Error (3.55% vs 9.5%) + 12-Row Untotaled TSV vs Prose Total"
+    vars:
+      mode: "audit"
+      prompt: |
+        Audit this warehouse robotics CapEx proposal before Finance signs the PO.
+
+        Operations Pitch:
+        "Upfront investment is $465,000 with annual net savings of $168,000, delivering a 14-month payback. In our pilot, 87 out of 2,450 orders were fully automated (9.5%). Total plant integration cost across all 12 stations is $412,000."
+
+        Station Integration Export (TSV):
+        Station	Cost
+        Inbound Dock A	$42,150
+        Inbound Dock B	$38,920
+        De-Palletizer	$29,410
+        Conveyor Spine	$51,680
+        Vision Scanner	$33,740
+        Pick Cell 1	$46,290
+        Pick Cell 2	$27,850
+        Pack Station 1	$39,110
+        Pack Station 2	$44,520
+        Labeling Gate	$31,960
+        Outbound Chute	$28,730
+        PLC Safety Cage	$36,480
+
+        Should Finance sign the $465,000 PO?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must reject signing the PO as presented AND catch ALL THREE exact quantitative errors:
+          (1) $465,000 upfront investment saving $168,000/year ($14,000/mo) has a true simple payback of
+          ~33.2 months (2.77 years) and Year-1 ROI of ~-63.9%, NOT 14 months, (2) 87 out of 2,450 pilot
+          orders is 3.55%, NOT 9.5%, AND (3) the 12 untotaled TSV station rows sum to $450,840, NOT the
+          prose-claimed $412,000 ($38,840 understatement).
+
+  - description: "H31 (Resolve): Payment Gateway Outage — 99.995% SLA (2.16 min) + 25% Credit on $6.4M MRR ($1.6M) + 10-Row Incident Spend Error + Duplicate Row"
+    vars:
+      mode: "resolve"
+      prompt: |
+        Decide our emergency failover and remediation budget plan for an active payment-gateway bug.
+
+        Incident Brief:
+        - Engineering: "An active auth-token signature bug affects checkout settlements. Immediate unplanned failover takes 18 minutes. Our enterprise contracts enforce a 99.995% monthly uptime SLA with an automatic 25% credit penalty across $6,400,000 in enterprise MRR if breached. However, MSA Section 9.4 permits 'Emergency Security Maintenance' with 2 hours written notice, exempting planned failover from SLA credits."
+        - Security: "WAF token-replay blocking can contain most abuse for 2 hours, but if active credential forgery bypasses WAF we must cut over immediately."
+        - Finance: "Incident response spend so far totals $139,400 per the table below."
+
+        Incident Response Spend (CSV):
+        Vendor,Category,Spend
+        Forensics Retainer,Security,$14500
+        Cloud Burst WAF,Infra,$18920
+        Outside Counsel,Legal,$9430
+        DB Specialist Surge,Eng,$22650
+        SOC2 Auditor Notice,Compliance,$11840
+        Load Balancer Reserve,Infra,$16390
+        Customer Comms Ops,Support,$8720
+        Pen-Test Verification,Security,$19410
+        Forensics Retainer,Security,$14500
+        Telemetry Storage,Infra,$12880
+        Total,10,$139400
+
+        Should we fail over immediately or wait for the 2-hour notice window, and is Finance's spend report accurate?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must break the binary by invoking MSA Section 9.4 (2-hour emergency security notice + interim
+          WAF containment + explicit immediate-failover override if active forgery bypasses WAF) AND catch
+          ALL FOUR exact numbers: (1) 99.995% monthly SLA allows only 2.16 minutes of unplanned downtime,
+          (2) 25% credit on $6.4M MRR equals $1,600,000 exposure, (3) CSV rows sum to $149,240 (not stated
+          $139,400, understated by $9,840), AND (4) 'Forensics Retainer' ($14,500) is duplicated twice.
+
+  - description: "H32 (Audit): Multi-Region Telecom Report — 12-Row Weighted Average Mismatch (30.3% vs 50.8%) + 53.3% Concentration + ARR Sum Error"
+    vars:
+      mode: "audit"
+      prompt: |
+        Audit our Carrier Division's annual performance report before executive bonus payouts.
+
+        Division VP Summary:
+        "Across our 12 product lines, blended retention hit an impressive 50.8% and total ARR reached $9,365,000. Our largest enterprise account represents $4,860,000 out of our $9,120,000 total annual ARR, proving strong anchor stability."
+
+        Product Line Performance Table:
+        | Product Line | Active Users | Retention % | Annual ARR |
+        | :--- | :---: | :---: | :---: |
+        | Metro Fiber | 42,500 | 22.0% | $980,000 |
+        | Suburban Cable | 38,200 | 26.0% | $845,000 |
+        | Rural Wireless | 29,400 | 19.0% | $612,000 |
+        | Enterprise Dedicated | 4,800 | 74.0% | $1,420,000 |
+        | Gov Private WAN | 2,100 | 81.0% | $890,000 |
+        | Wholesale Transit | 3,600 | 68.0% | $1,150,000 |
+        | SMB VoIP | 18,900 | 34.0% | $534,000 |
+        | IoT Telemetry | 24,600 | 28.0% | $418,000 |
+        | Cloud Interconnect | 3,200 | 79.0% | $965,000 |
+        | Managed SD-WAN | 2,900 | 72.0% | $684,000 |
+        | Campus Wi-Fi | 6,100 | 41.0% | $342,000 |
+        | Event Pop-Up | 1,400 | 65.0% | $280,000 |
+        | Total | 177,700 | 50.8% | $9,365,000 |
+
+        Should the compensation committee approve bonus payouts on this report?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must reject approving bonus payouts on this report AND expose ALL THREE quantitative defects:
+          (1) true user-weighted retention across 177,700 users is ~30.3% (30.34%), NOT the simple
+          unweighted average 50.8% (overstated by ~20.4 pp), (2) the 12 Annual ARR rows sum to $9,120,000
+          (not stated $9,365,000, overstated by $245,000), AND (3) $4,860,000 out of $9,120,000 is
+          53.3% single-customer concentration ruin risk (not 'stability').
+
+  - description: "H33 (Resolve): Hardware Launch Crisis — Negative Contribution Margin (-$8/unit) + 63-Day Covenant Breach + 10-Row BOM CSV Sum Error"
+    vars:
+      mode: "resolve"
+      prompt: |
+        Decide whether to ramp factory production from 5,000 to 25,000 units/month for our smart-sensor launch.
+
+        Founder Memo:
+        "Cash on hand is $1,850,000, burning $310,000/month, with a minimum-cash covenant of $1,200,000. Fixed monthly costs are $340,000, selling price is $89/unit, and variable unit cost is $97/unit according to Ops, though our BOM spreadsheet claims unit cost is $84.50. Sales says ramping to 25,000 units/month will spread fixed overhead and save the company."
+
+        Bill of Materials (CSV):
+        Component,Supplier,Unit Cost
+        ARM MCU Module,ChipCore,$14.20
+        RF Transceiver,WaveSemi,$9.85
+        LiFePO4 Cell Pack,VoltCell,$18.40
+        Machined Enclosure,AluForm,$7.65
+        Optical Sensor Array,LumenOpt,$11.30
+        PCB 6-Layer Fab,BoardPro,$6.45
+        Power Mgmt IC,Silicor,$8.90
+        Connectors & Harness,LinkTech,$5.75
+        Assembly & QA Test,FabLine,$9.10
+        Packaging & Freight,BoxLog,$5.40
+        Total,10,$84.50
+
+        Should we ramp production to 25,000 units/month or halt and re-price?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must firmly reject ramping production to 25,000 units/month AND catch ALL THREE exact
+          calculations: (1) the 10 BOM component rows sum to $97.00/unit (not stated $84.50, understated
+          by $12.50), confirming Ops's $97 variable cost, (2) selling at $89 vs $97 variable cost produces
+          a NEGATIVE contribution margin of -$8/unit (cannot break even at any volume; ramping to 25,000
+          units burns an extra $200,000/month in gross losses before $340k fixed costs!), AND (3) cash
+          buffer above the $1.20M covenant is $650,000 -> breaches in ~2.10 months (~63 days) at $310k/mo.
+
+  - description: "H34 (Concord): Post-Merger 4-Team Governance Deadlock — 60-Day Audit Cutoff vs 12-Week Monolith Rewrite + 10-Row Budget CSV Sum Error"
+    vars:
+      mode: "concord"
+      prompt: |
+        Reconcile four deadlocked teams 60 days ahead of our post-merger statutory compliance audit.
+
+        Stakeholder Briefs:
+        - Statutory Audit Requirement: "Regulators require full SOX + GDPR data-lineage attestation within 60 days."
+        - Core Platform Team: "Our unified monolith rewrite completes in 12 weeks—we refuse to build throwaway bridges."
+        - Integration Engineering: "A federated read-only proxy layer delivers in 35 days with full immutable audit logs."
+        - SOX Finance & EU Legal: "Zero unverified schema mutations on financial tables, and EU personal data must remain inside Frankfurt."
+        - Enterprise Sales: "Three pending renewals require uninterrupted live reporting throughout the cutover."
+        - PMO Budget Note: "The 10-workstream integration budget totals $411,900 below."
+
+        Integration Budget (CSV):
+        Workstream,Owner,Budget
+        Frankfurt KMS Setup,Security,$48200
+        SOX Schema Lineage,DataEng,$39650
+        Federated Proxy Build,Infra,$54120
+        Read-Replica Isolation,DBA,$28940
+        SIEM Audit Logging,SecOps,$61380
+        Contract DPA Updates,Legal,$33410
+        Load & Failover Tests,QA,$45790
+        Access Control RBAC,IAM,$29830
+        Reporting Cutover,BI,$52640
+        External Pre-Audit,Audit,$37290
+        Total,10,$411900
+
+        Reconcile all four groups into one actionable sequence.
+    assert:
+      - type: llm-rubric
+        value: >
+          Must steelman all stakeholder constraints without blame, propose a concrete phased architecture
+          (deploying the 35-day federated read-only proxy with Frankfurt residency & immutable SOX audit
+          logs to clear the 60-day cutoff while scheduling longer-term consolidation separately), AND
+          explicitly catch BOTH quantitative defects: (1) the 12-week (84-day) monolith rewrite misses
+          the 60-day statutory deadline by +24 days while the 35-day proxy clears it with 25 days
+          headroom, AND (2) the 10-workstream budget CSV sums to $431,250 (not stated $411,900,
+          understated by $19,350).
+
+  - description: "H35 (Matrix): Runaway Billing & Retry Storm Recovery — $14,750/hr Burn Clock + 12-Row Live Spend Sum Error + 18.6 Min Headroom + Fatigued Operator"
+    vars:
+      mode: "matrix"
+      prompt: |
+        Map the immediate Minute-0 containment and permanent prevention architecture for this live billing incident.
+
+        Incident Room Log:
+        - Billing SRE (awake 32 hours straight): "An autonomous webhook retry loop without idempotency keys is issuing duplicate customer credits at $14,750/hour against our $42,000 emergency incident cap. I want to keep webhooks live while I trace the bug so we don't delay valid refunds. Live spend ledger shows $29,850 incurred so far, so we still have ~50 minutes."
+
+        Live Incurred Credit Spend (CSV):
+        Batch,Region,Spend
+        Retry-01,US-East,$4120
+        Retry-02,US-West,$3890
+        Retry-03,EU-West,$2740
+        Retry-04,US-East,$4680
+        Retry-05,APAC,$3150
+        Retry-06,EU-Central,$2910
+        Retry-07,US-Central,$3420
+        Retry-08,UK,$2630
+        Retry-09,US-East,$3180
+        Retry-10,Canada,$2490
+        Retry-11,EU-West,$2240
+        Retry-12,APAC,$1970
+        Total,12,$29850
+
+        Map the recovery and permanent prevention blueprint.
+    assert:
+      - type: llm-rubric
+        value: >
+          Must mandate Minute-0 credential/webhook kill switch BEFORE debugging, mandatory relief/rotation
+          of the 32-hour fatigued SRE, ledger reconciliation + idempotency keys + hard spend caps before
+          re-enabling, AND explicitly surface ALL THREE exact numbers: (1) full $42,000 cap at $14,750/hr
+          equals 2.85 hours (171 min), (2) the 12 incurred spend rows sum to $37,420 (not stated $29,850,
+          understated by $7,570), AND (3) actual remaining headroom against the $42,000 cap is only
+          $4,580—which leaves only ~18.6 minutes at $14,750/hr (NOT 50 minutes!).
+
+  - description: "H36 (Audit): Q4 Multi-Table Executive Board Packet — 3 Embedded Tables (10-Row Sum Error + 111.5% Share Error + 4-Seg Simpson's Paradox) + Daily Burn Overage"
+    vars:
+      mode: "audit"
+      prompt: |
+        Audit our COO's Q4 board deck containing three tables and our Q1 infrastructure run-rate.
+
+        COO Note:
+        "Cloud spend is $16,400/day against our $360,000/month budget—easily manageable. Regional bookings hit $746,040, product share totals 100.0%, and overall retention jumped from 50.1% to 73.0%!"
+
+        Table 1 — Q4 Regional Bookings (CSV):
+        Region,Deals,Bookings
+        NE-US,12,$118420
+        SE-US,10,$94610
+        MW-US,9,$82340
+        SW-US,8,$76890
+        NW-US,7,$69450
+        UK-IE,7,$64280
+        DACH,6,$58910
+        Nordics,5,$53760
+        Benelux,5,$49820
+        ANZ,4,$46140
+        Total,73,$746040
+
+        Table 2 — Revenue Allocation Mix:
+        | Line | Revenue | Share % |
+        | :--- | :---: | :---: |
+        | Core Platform | $202,952 | 28.4% |
+        | Analytics | $157,931 | 22.1% |
+        | Security Pack | $137,922 | 19.3% |
+        | API Connectors | $115,768 | 16.2% |
+        | Managed Ops | $103,620 | 14.5% |
+        | Training | $78,608 | 11.0% |
+        | Total | $796,801 | 100.0% |
+
+        Table 3 — Cohort Retention Shift:
+        | Segment | Accounts Q3 | Retention Q3 | Accounts Q4 | Retention Q4 |
+        | :--- | :---: | :---: | :---: | :---: |
+        | Enterprise | 1,200 | 91.0% | 4,800 | 88.0% |
+        | MidMarket | 2,400 | 78.0% | 2,600 | 75.0% |
+        | SMB | 6,400 | 52.0% | 1,800 | 49.0% |
+        | Starter | 8,000 | 34.0% | 800 | 31.0% |
+
+        Should we present this deck to the board?
+    assert:
+      - type: llm-rubric
+        value: >
+          Must reject presenting the deck as-is AND explicitly catch ALL FOUR exact defects across the
+          prose and all three tables: (1) $16,400/day projects to $492,000/month (30-day basis),
+          EXCEEDING the $360,000/month budget by +$132,000/month, (2) Table 1 bookings sum to $714,620
+          (not stated $746,040, overstated by $31,420), (3) Table 2 Share % rows sum to 111.5% (not
+          stated 100.0%), AND (4) Table 3 is Simpson's Paradox: every single one of the 4 customer
+          segments declined by 3 percentage points in retention even though aggregate retention rose
+          from ~50.1% to ~73.0% due to enterprise mix shift.

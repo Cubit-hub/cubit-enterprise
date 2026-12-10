@@ -1,0 +1,9 @@
+{
+  "name": "enterprise",
+  "version": "v1.0.0-alpha",
+  "description": "Secular operational decision-support pack (22 atomic principles + Neuro-Symbolic Verifier + Episodic Precedents).",
+  "secular": true,
+  "matrix_compact": true,
+  "enable_verifier": true,
+  "enable_precedents": true
+}

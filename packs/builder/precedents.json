@@ -1,0 +1,24 @@
+{
+  "version": "v1.0.0-alpha",
+  "pack": "builder",
+  "precedents": [
+    {
+      "id": "BLD-01",
+      "title": "AI-Generated Memo Verification",
+      "triggers": ["chatgpt", "claude", "gemini", "ai output", "draft", "proposal", "assumptions", "contradiction"],
+      "rule": "When auditing an AI-generated memo or vendor proposal, separate verified math from fluent prose: check every stated percentage, ratio, and compound claim, and list hidden assumptions explicitly."
+    },
+    {
+      "id": "BLD-02",
+      "title": "Contract Clause Precedence & Renewal Cutoffs",
+      "triggers": ["renewal", "notice", "msa", "sow", "order form", "net 30", "net 90", "sla", "clause"],
+      "rule": "Always reconcile conflicting terms across MSA, SOW, and Order Form via an explicit order-of-precedence clause before signing, and verify calendar notice cutoffs before assuming you can cancel."
+    },
+    {
+      "id": "BLD-03",
+      "title": "Pricing, Margin & Churn Sanity",
+      "triggers": ["margin", "markup", "break-even", "cac", "payback", "churn", "ads", "pricing", "discount"],
+      "rule": "Verify gross margin (not markup), gross-margin-adjusted CAC payback, and compounded annual churn before committing paid ad budgets or scaling volume."
+    }
+  ]
+}

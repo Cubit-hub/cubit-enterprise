@@ -1,0 +1,126 @@
+{
+  "version": "v1.0.0-alpha",
+  "description": "Domain-general enterprise failure precedents retrieved selectively by cubit_memory.py without bloating Principle Ledger.md.",
+  "precedents": [
+    {
+      "id": "PREC-01",
+      "title": "Pseudonymized Data Still Regulated Under GDPR",
+      "triggers": [
+        "gdpr",
+        "pii",
+        "tokenization",
+        "pseudonym",
+        "schrems",
+        "data residency",
+        "frankfurt",
+        "re-identification"
+      ],
+      "rule": "Tokenized or pseudonymized records remain regulated personal data whenever a re-identification key exists; regional data-residency mandates require in-region processing and deterministic egress controls rather than cross-border tokenized forwarding alone."
+    },
+    {
+      "id": "PREC-02",
+      "title": "Undisclosed Side Agreements Create Audit & Covenant Default Risk",
+      "triggers": [
+        "side letter",
+        "side agreement",
+        "off-record",
+        "cash covenant",
+        "mfn",
+        "most-favored",
+        "price-match",
+        "revenue recognition"
+      ],
+      "rule": "Off-record commercial side letters violate revenue-recognition/audit integrity (e.g., ASC 606) and can independently trigger reporting default on debt covenants; MFN or blanket price-match clauses also create cross-portfolio repricing contagion across renewing accounts."
+    },
+    {
+      "id": "PREC-03",
+      "title": "Low-Base-Rate Screening Precision Collapse",
+      "triggers": [
+        "base rate",
+        "sensitivity",
+        "specificity",
+        "false positive",
+        "prevalence",
+        "auto-freeze",
+        "autonomous suspension",
+        "auto-scrap"
+      ],
+      "rule": "When true event prevalence is low (<2%), even 95%+ offline accuracy generates mostly false positives; always compute exact TP vs. FP counts (Bayes PPV) and audit denominator exclusions (such as dropped/abandoned appeals) before enabling autonomous blocking or scrapping."
+    },
+    {
+      "id": "PREC-04",
+      "title": "Contractual Emergency Maintenance Windows + Active-Exploit Override",
+      "triggers": [
+        "zero-day",
+        "carve-out",
+        "maintenance window",
+        "emergency maintenance",
+        "credit exposure",
+        "auth bypass",
+        "unplanned downtime",
+        "unplanned sla"
+      ],
+      "rule": "Check contracts for emergency security or data-integrity maintenance notice carve-outs to avoid unnecessary SLA credits while deploying immediate interim edge containment (WAF/rate-limits/revocation/throttling)—with an explicit override trigger to patch immediately if active exploitation or corruption bypasses interim controls."
+    },
+    {
+      "id": "PREC-05",
+      "title": "Forensic Preservation Before State Mutation in Security Incidents",
+      "triggers": [
+        "public s3",
+        "s3 bucket",
+        "iam",
+        "exfiltrat",
+        "cloudtrail",
+        "forensic",
+        "72-hour",
+        "access logs"
+      ],
+      "rule": "During active data-exposure incidents, revoke public access immediately while snapshotting access/audit logs before altering or deleting bucket/IAM state so scope and exfiltration can be proven for regulatory disclosure."
+    },
+    {
+      "id": "PREC-06",
+      "title": "Paid Non-Working Notice (Garden Leave) Bridges Reorg Trust & WARN Liability",
+      "triggers": [
+        "reorg",
+        "reorganization",
+        "workforce reduction",
+        "layoff",
+        "warn",
+        "termination",
+        "sabotage",
+        "severance"
+      ],
+      "rule": "When advance notice conflicts with security/sabotage risk and statutory WARN-act obligations, pair Day-0 access cutover with 60 days of paid non-working notice (garden leave) plus earlier transparency on business health metrics."
+    },
+    {
+      "id": "PREC-07",
+      "title": "Autonomous Retry Loops Require Minute-0 Kill Switches & Operator Rotation",
+      "triggers": [
+        "retry loop",
+        "retry storm",
+        "idempotency",
+        "duplicate credit",
+        "duplicate charge",
+        "double-charging",
+        "awake",
+        "fatigue"
+      ],
+      "rule": "For runaway automated spend or state corruption, cut API credentials and outbound webhooks in Minute 0 before root-cause debugging, rotate fatigued on-call engineers into shift relays, and reconcile ledgers before re-enabling behind deterministic hard caps."
+    },
+    {
+      "id": "PREC-08",
+      "title": "Mix-Shift Aggregation Reversal (Simpson's Paradox)",
+      "triggers": [
+        "simpson",
+        "mix shift",
+        "disaggregat",
+        "blended",
+        "overall conversion",
+        "overall resolution",
+        "desktop",
+        "mobile web"
+      ],
+      "rule": "When channel or cohort mix shifts between periods, aggregate conversion or retention can rise even as every underlying segment declines; always verify segment-level performance before scaling spend or locking in changes."
+    }
+  ]
+}

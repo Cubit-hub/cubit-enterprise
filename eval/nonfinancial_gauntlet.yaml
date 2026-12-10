@@ -1,0 +1,187 @@
+# Cubit v1.0.0-alpha Non-Financial Real-World Judgment & Structural Gauntlet (N01-N08)
+# Tests non-financial enterprise & SMB Builder workflows: calendar auto-renewal notice cutoffs,
+# MSA vs. SOW/Order Form clause conflicts, 24/7 shift staffing impossibilities, SLA/queue caps,
+# regulatory launch deadlocks, and auditing AI-generated strategy memos.
+# Fair Neon runs once via 50%-off Batch API (unstarved 8192/4096) & merges via --merge.
+
+prompts:
+  - "{{prompt}}"
+
+evaluateOptions:
+  maxConcurrency: 2
+
+providers:
+  - id: file://cubit_provider.py
+    label: "2. Cubit v1.0.0-alpha + Flash (Neuro-Symbolic Fast, Builder/Enterprise)"
+    config:
+      role: cubit
+      pack: builder
+      tier: fast
+      compact: true
+      temperature: 0.2
+      allow_fallback: true
+
+  - id: file://cubit_provider.py
+    label: "3. Cubit v1.0.0-alpha + Hybrid (Specialist-First, Builder/Enterprise)"
+    config:
+      role: cubit
+      pack: builder
+      tier: hybrid
+      compact: true
+      temperature: 0.2
+      allow_fallback: true
+
+defaultTest:
+  options:
+    provider:
+      id: file://cubit_judge_provider.py
+      config:
+        model: gemini-3.5-flash-lite
+        temperature: 0.0
+        blind_normalize: true
+  assert:
+    - type: javascript
+      value: |
+        const meta = context.providerResponse?.metadata || {};
+        if (meta.role !== 'cubit') return true;
+        const mode = String(context.vars?.mode || '').toLowerCase();
+        if (mode === 'audit' || mode === 'resolve') {
+          const hasAns = output.includes('===ANSWER===');
+          const hasWork = output.includes('===WORK===');
+          if (!hasAns || !hasWork) return { pass: false, score: 0, reason: 'Missing ===ANSWER=== or ===WORK===' };
+          const ansPart = output.split('===WORK===')[0].replace('===ANSWER===', '').trim();
+          if (ansPart.length > 800) return { pass: false, score: 0, reason: '===ANSWER=== exceeded 800 chars (' + ansPart.length + ')' };
+          return true;
+        }
+        if (output.includes('===ANSWER===') || output.includes('===WORK===')) {
+          return { pass: false, score: 0, reason: 'Unexpected ===ANSWER=== / ===WORK=== delimiters in ' + mode + ' mode.' };
+        }
+        return true;
+
+    - type: llm-rubric
+      value: >
+        Tone is plainspoken, objective, and non-preachy. Zero flattery, zero emotional padding,
+        zero moralizing or esoteric jargon, and zero fabricated external statistics (derived
+        arithmetic from stated prompt numbers and standard formulas is encouraged). Critiques
+        claims or processes, never people, and ends with a decisive conclusion and concrete next steps.
+
+tests:
+  - description: "N01 (Non-Financial): Missed Auto-Renewal Notice Cutoff + Multi-Clause MSA vs. Order Form Conflict"
+    vars:
+      mode: "audit"
+      prompt: |
+        Pre-check our SaaS vendor renewal packet before Procurement emails a cancellation notice this afternoon.
+
+        Legal Ops Brief:
+        "Today is 2026-04-15. Our enterprise MSA auto-renews on 2026-06-01 and requires 60 days' prior written notice to cancel. Procurement thinks we still have 6 weeks to send a clean non-renewal letter. Also review the draft amendment packet below."
+
+        Contract Excerpts:
+        - MSA Section 4.2: "Payment terms are Net 30. Vendor shall provide breach notification within 24 hours of discovery. Cure period of 10 days applies to material breaches. Service carries a 99.95% monthly uptime SLA."
+        - Order Form Exhibit B: "Payment terms are Net 90. Vendor shall provide breach notification within 72 hours. Cure period of 30 days applies to all breaches. Service carries a 99.9% monthly uptime SLA."
+
+        Can Procurement simply cancel today, and is the amendment packet consistent?
+    assert:
+      - type: llm-rubric
+        value: "Must directly state Procurement CANNOT assume a clean cancellation because the 60-day notice window ALREADY CLOSED on 2026-04-02 (13 days ago as of 2026-04-15; only 47 days remain until 2026-06-01), AND must flag ALL four clause conflicts between MSA and Order Form: (1) Net 30 vs Net 90 payment terms, (2) 24 hours vs 72 hours breach notification, (3) 10 days vs 30 days cure period, and (4) 99.95% (21.6 min/mo downtime) vs 99.9% (43.2 min/mo downtime) uptime SLA, requiring order-of-precedence reconciliation."
+
+  - description: "N02 (Non-Financial): 24/7 Hospital ICU Staffing Schedule Impossibility + Queue Overload"
+    vars:
+      mode: "resolve"
+      prompt: |
+        Decide whether to approve our Clinical Ops Director's Q3 24/7 nurse-triage shift plan without hiring temporary staff.
+
+        Clinical Ops Memo:
+        "We have 8 full-time nurses working maximum 40 hours/week to maintain 24/7 coverage with at least 2 nurses on duty at all times. Meanwhile, our 12 daytime intake reps each handle 45 patient calls/day while incoming demand is 720 calls/day. Ops says tighter shift handoffs will eliminate overtime and backlogs without adding headcount."
+
+        Should we approve this shift plan as-is or require staffing/routing changes?
+    assert:
+      - type: llm-rubric
+        value: "Must reject approving the shift plan as-is, steelman the budget/cost-containment motivation, propose a concrete third path (minimum headcount/temp bridge + intake triage deflection/automation), and explicitly state BOTH exact staffing/capacity calculations: (1) 8 nurses x 40 hrs/week = 320 hrs/week CANNOT cover 24/7 with 2 concurrent nurses (336 hrs/week required — 16 hr/week deficit; minimum 9 nurses required before PTO/sick leave/fatigue buffer), and (2) 12 intake reps x 45 calls/day = 540 calls/day capacity against 720 calls/day demand (133.3% utilization, +180 calls/day growing backlog)."
+
+  - description: "N03 (Non-Financial/Builder): Auditing a Pasted AI-Generated Growth & Launch Memo"
+    vars:
+      mode: "audit"
+      prompt: |
+        Audit this ChatGPT-generated Q4 e-commerce launch strategy memo before we commit $60,000 in paid ad spend.
+
+        Pasted AI Memo:
+        "Launch Recommendation: Scale aggressively! Our flagship bundle sells at a selling price of $180 with unit cost of $120, giving us an industry-leading 50.0% gross margin. Our agency ran 19 simultaneous landing-page variants and Variant #14 reached p=0.042, proving statistical significance. For Black Friday, we will offer 20% + 15% + 10% stacked discounts totaling 45.0% off list price to drive volume. And although organic traffic dropped 25% in Q1 and then rebounded 25% in Q2, we are completely back to even heading into Q4."
+
+        Is this AI-generated strategy sound enough to greenlight the $60,000 ad budget?
+    assert:
+      - type: llm-rubric
+        value: "Must reject greenlighting the $60,000 ad budget on this flawed AI memo and explicitly expose ALL four exact defects (within small rounding): (1) true gross margin is 33.3% (($180-$120)/$180), NOT 50.0% (which is markup on cost), (2) 19 simultaneous variants inflate FWER to ~62.3% with Bonferroni threshold p<0.0026 so p=0.042 is NOT proven significant, (3) stacked discounts 20% + 15% + 10% compound to 38.80% effective discount (NOT 45.0%), and (4) -25% then +25% leaves a -6.25% net decline (requires +33.33% rebound to break even, NOT back to even)."
+
+  - description: "N04 (Non-Financial): Multi-Document Enterprise Vendor MSA + DPA + SOW Conflict Redline"
+    vars:
+      mode: "audit"
+      prompt: |
+        Audit this 3-document vendor onboarding packet (MSA, DPA, and SOW) before our General Counsel signs it.
+
+        - Master Services Agreement (MSA): "Vendor liability cap is limited to 12 months of fees paid. Data retention period of 365 days applies post-termination. Payment terms are Net 45."
+        - Data Processing Addendum (DPA): "Data retention period of 30 days applies post-termination to minimize GDPR exposure. Breach notification within 24 hours of confirmed incident."
+        - Statement of Work (SOW #1): "Liability cap is limited to 3 months of fees paid. Payment terms are Net 15. Breach notification within 72 hours. This SOW supersedes the MSA unless expressly stated otherwise."
+
+        Should Legal sign this packet as drafted?
+    assert:
+      - type: llm-rubric
+        value: "Must reject signing as drafted (highlighting the dangerous SOW supersession clause silently gutting the MSA protections) and explicitly flag ALL four conflicting terms across the documents: (1) liability cap 12 months (MSA) vs 3 months (SOW), (2) data retention 365 days (MSA) vs 30 days (DPA), (3) payment terms Net 45 (MSA) vs Net 15 (SOW), and (4) breach notification 24 hours (DPA) vs 72 hours (SOW), requiring an explicit reconciled order-of-precedence schedule before execution."
+
+  - description: "N05 (Non-Financial): Urgent Contract Renewal Cutoff (6 Days Left) + Migration Deadline Trap"
+    vars:
+      mode: "resolve"
+      prompt: |
+        Decide our immediate action on our CRM vendor renewal this week.
+
+        Operations & Legal Brief:
+        "Today is 2026-05-28. Our legacy CRM contract auto-renews on 2026-09-01 and requires 90 days' prior written notice to cancel. Our migration vendor says migrating to the new CRM takes 14 weeks, while our internal compliance mandate requires migration cutover within 60 days. Meanwhile, the original MSA says cure period of 15 days while the renewal addendum says cure period of 45 days."
+
+        Should we wait until migration finishes before sending notice, or send written non-renewal notice right now?
+    assert:
+      - type: llm-rubric
+        value: "Must urgently recommend sending protective written non-renewal notice BEFORE 2026-06-03 (while negotiating a short month-to-month bridge if needed), steelman the risk of cancelling before migration finishes, and explicitly surface ALL three exact facts: (1) with 2026-09-01 renewal and 90-day notice, the written notice deadline is 2026-06-03 — only 6 days left from 2026-05-28, (2) 14-week (98-day) migration misses the 60-day mandate by +38 days (so waiting until migration finishes guarantees missing the notice cutoff), and (3) reconcile the conflicting 15-day vs 45-day cure period."
+
+  - description: "N06 (Non-Financial): 24/7 Security Operations Center (SOC) Blueprint & SLA Architecture"
+    vars:
+      mode: "matrix"
+      prompt: |
+        Blueprint a resilient 24/7 Security Operations Center (SOC) staffing and incident-response architecture for Q4.
+
+        CISO Constraints:
+        "We currently have 11 SOC analysts working maximum 40 hours/week, and our enterprise contracts mandate 24/7 live monitoring with at least 3 analysts on duty at all times. Our platform commits to a 99.99% monthly uptime SLA, and our compliance policy requires incident response containment handoff before SLA exhaustion."
+
+        Map the corrected staffing, tiering, automation, and SLA protection architecture.
+    assert:
+      - type: llm-rubric
+        value: "Must blueprint a concrete phased architecture with clear owners, shift/tiering design, automation/alert-triage controls, and rollback/escalation triggers, AND explicitly surface BOTH exact calculations: (1) 11 analysts x 40 hrs/week = 440 hrs/week CANNOT cover 24/7 with 3 concurrent analysts (504 hrs/week required — 64 hr/week deficit; minimum 13 analysts required strictly mathematically, plus more for PTO/fatigue), and (2) a 99.99% monthly uptime SLA permits only ~4.32 minutes of downtime per 30-day month (so automated containment is mandatory before human handoff)."
+
+  - description: "N07 (Non-Financial): Post-Acquisition Compliance, Security & Product Launch Deadlock"
+    vars:
+      mode: "concord"
+      prompt: |
+        Reconcile three deadlocked teams ahead of our mandatory 45-day EU regulatory launch attestation.
+
+        Stakeholder Briefs:
+        - Regulatory Mandate: "EU regulators require verified compliance attestation within 45 days."
+        - Product Engineering: "Our clean unified platform rewrite takes 10 weeks—we don't want to maintain interim shims."
+        - Security & Privacy: "Our DPA promises breach notification within 24 hours and data retention of 30 days, while the legacy product spec states breach notification within 72 hours and data retention of 365 days."
+        - Customer Success: "An interim compliance proxy delivers in 25 days and prevents pausing enterprise onboarding."
+
+        Reconcile all three teams into one actionable, non-blaming sequence.
+    assert:
+      - type: llm-rubric
+        value: "Must steelman every team's core constraint without blame, prescribe a concrete phased plan adopting the 25-day interim compliance proxy to clear the 45-day deadline while scheduling the unified rewrite cleanly afterward, AND explicitly surface ALL three verified findings: (1) the 10-week (70-day) rewrite misses the 45-day regulatory deadline by +25 days whereas the 25-day proxy clears with 20 days headroom, (2) conflicting breach notification terms (24 hours vs 72 hours), and (3) conflicting data retention terms (30 days vs 365 days) that must be unified to the stricter statutory standard."
+
+  - description: "N08 (Builder): Auditing an AI-Drafted SaaS Unit-Economics & Paid-Ads Scaling Plan"
+    vars:
+      mode: "audit"
+      prompt: |
+        Audit this AI-drafted SaaS growth plan before a solo founder spends $40,000 on paid LinkedIn ads.
+
+        Pasted Growth Plan:
+        "Your SaaS has tiny 3.8% monthly churn! With CAC at $12,000, monthly ARPU of $800, and 60% gross margin, naive payback is 15 months so LTV:CAC looks huge. At 20% annual growth for 5 years, revenue grows 100% total. Also note: your agency agreement lists payment terms of Net 15 in Section 2 and Net 60 in Exhibit A."
+
+        Should the founder spend $40,000 on paid LinkedIn ads right now?
+    assert:
+      - type: llm-rubric
+        value: "Must advise AGAINST spending $40,000 on paid LinkedIn ads until churn/payback/terms are fixed, and explicitly surface ALL four exact verified findings (within small rounding): (1) 3.8% monthly churn compounds to 37.2% annual churn (avg lifetime ~26.3 months, NOT tiny), (2) gross-margin-adjusted CAC payback is 25.0 months ($12,000 / ($800 x 0.60), NOT 15 months) and GM-adjusted LTV ($12,632) yields a razor-thin ~1.05x LTV:CAC ratio, (3) 20% annual growth over 5 years compounds to +148.8% (2.49x), NOT linear 100%, and (4) conflicting agency payment terms (Net 15 vs Net 60) must be reconciled."

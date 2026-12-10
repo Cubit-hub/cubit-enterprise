@@ -1,0 +1,9 @@
+{
+  "name": "builder",
+  "version": "v1.0.0-alpha",
+  "description": "Builder, SMB & AI-Output Auditor pack (pricing, unit economics, contracts, staffing, launch blueprints, and auditing AI-generated drafts).",
+  "secular": true,
+  "matrix_compact": true,
+  "enable_verifier": true,
+  "enable_precedents": true
+}
