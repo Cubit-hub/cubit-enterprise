@@ -1,11 +1,20 @@
 # Cubit Enterprise (`v1.0.0-alpha`)
 
-Cubit is a zero-dependency (Python stdlib only) neuro-symbolic pre-check and decision-support utility. It pairs deterministic Python math, table, date, and contract-clause verification (`$0` offline) with structured LLM reasoning (`audit`, `resolve`, `concord`, and `matrix` modes).
+Cubit is a lightweight pure-Python neuro-symbolic pre-check and decision-support utility. It pairs deterministic Python math, table, date, and contract-clause verification (`$0` offline) with structured LLM reasoning (`audit`, `resolve`, `concord`, and `matrix` modes).
+
+## Setup (`.venv` + Pure-Python Dependencies)
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+Installs pure-Python `openpyxl` (Excel `.xlsx`) and `pypdf` (PDF `.pdf`) with no C/Rust compiler required.
 
 ## Project Structure
 
 - `app/` — Core runtime:
-  - `Cubit.py` — CLI, interactive REPL, hybrid routing, specialist pipeline, and hardened `.xlsx`/file loader
+  - `Cubit.py` — CLI, interactive REPL, hybrid routing, and specialist pipeline
+  - `cubit_ingestion.py` — Hardened Excel (`.xlsx`), PDF (`.pdf`), and CSV/TSV/text file loader (`openpyxl` + `pypdf`)
   - `cubit_verifier.py` — `$0` deterministic math, table, calendar, staffing, and contract-clause verifier
   - `cubit_output.py` — Answer-First (`===ANSWER===` / `===WORK===`) parser, format gate, and blind-judge normalizer
   - `cubit_memory.py` — Selective episodic precedent retriever
@@ -35,7 +44,7 @@ python app/Cubit.py --chat
 ```powershell
 python app/cubit_web_app.py --port 8765
 ```
-Open `http://127.0.0.1:8765/`. Uploaded `.xlsx`, `.csv`, `.tsv`, `.md`, `.txt`, and `.json` files stay strictly in memory and are never written to disk. Use **1. Instant Pre-Check ($0)** offline without an API key, or **2. Run Full Cubit Report** with `GEMINI_API_KEY` set.
+Open `http://127.0.0.1:8765/`. Uploaded `.xlsx`, `.pdf`, `.csv`, `.tsv`, `.md`, `.txt`, and `.json` files stay strictly in memory and are never written to disk. Use **1. Instant Pre-Check ($0)** offline without an API key, or **2. Run Full Cubit Report** with `GEMINI_API_KEY` set.
 
 ### 4. Local MCP Server (Stdio)
 ```powershell

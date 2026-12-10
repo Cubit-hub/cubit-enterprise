@@ -7,10 +7,10 @@ Modes:
   - concord : Dissolves friction and translates competing priorities into shared operational mechanisms.
   - matrix  : Systems-blueprinting mode mapping Objective -> Ownership & Capacity -> Sequence -> Gates -> First Action.
 
-Zero third-party dependencies (Python stdlib only).
+Pure-Python runtime dependencies: openpyxl (Excel .xlsx) and pypdf (PDF .pdf) — see requirements.txt.
 Requires:
   Environment variable: GEMINI_API_KEY (only for live LLM calls; deterministic verification and budget checks are $0 offline)
-  Companion modules: app/cubit_output.py, app/cubit_verifier.py, app/cubit_memory.py
+  Companion modules: app/cubit_output.py, app/cubit_verifier.py, app/cubit_memory.py, app/cubit_ingestion.py
 """
 
 import argparse
@@ -52,6 +52,8 @@ try:
     import cubit_memory
 except ImportError:
     cubit_memory = None
+
+import cubit_ingestion
 
 # ---------------------------------------------------------------------------
 # Project Paths, Packs Directory & Configurable Tier Constants
@@ -2200,193 +2202,34 @@ def parse_repl_command(line: str) -> tuple[str, str]:
     return cmd, arg
 
 
-def _xlsx_col_ref_to_idx(ref: str) -> int:
-    """Converts Excel cell ref like 'C12' or 'AA4' to 0-based column index."""
-    col_str = "".join(ch for ch in (ref or "") if ch.isalpha()).upper()
-    idx = 0
-    for ch in col_str:
-        idx = idx * 26 + (ord(ch) - ord("A") + 1)
-    return max(0, idx - 1)
+_xlsx_col_ref_to_idx = cubit_ingestion._xlsx_col_ref_to_idx
+_safe_parse_xml_bytes = cubit_ingestion._safe_parse_xml_bytes
+extract_pdf_text_blocks = cubit_ingestion.extract_pdf_text_blocks
 
 
-def _safe_parse_xml_bytes(xml_bytes: bytes, label: str = "xml", max_bytes: int = 10 * 1024 * 1024):
-    """Safely parses XML bytes after blocking oversized payloads and DTD/ENTITY (XXE/Billion-Laughs) constructs."""
-    import xml.etree.ElementTree as _ET
-    if len(xml_bytes) > max_bytes:
-        raise RuntimeError(f"XML payload '{label}' exceeds safety size cap ({max_bytes:,} bytes).")
-    head_low = xml_bytes[:4096].lower()
-    if b"<!doctype" in head_low or b"<!entity" in head_low or b"<!entity" in xml_bytes.lower():
-        raise RuntimeError(f"Blocked unsafe DTD/ENTITY declaration inside '{label}'.")
-    return _ET.fromstring(xml_bytes)
-
-
-def extract_xlsx_as_csv_blocks(raw_bytes: bytes, filename: str = "workbook.xlsx", max_rows_per_sheet: int = 500) -> str:
-    """
-    Pure-stdlib Excel (.xlsx) reader using zipfile + xml.etree.ElementTree (zero pip installs).
-    Includes ZIP-bomb (entry count + uncompressed byte cap) and DTD/XXE guards.
-    Converts each non-empty worksheet into a fenced ```csv block so cubit_verifier audits it automatically.
-    """
-    import csv as _csv
-    import io as _io
-    import zipfile as _zipfile
-
-    MAX_ZIP_ENTRIES = 200
-    MAX_UNCOMPRESSED_TOTAL = 20 * 1024 * 1024  # 20 MB total uncompressed cap
-    MAX_SHEETS = 20
-
-    try:
-        zf = _zipfile.ZipFile(_io.BytesIO(raw_bytes))
-    except _zipfile.BadZipFile as exc:
-        raise RuntimeError(f"Invalid .xlsx workbook: {filename}") from exc
-
-    with zf:
-        infos = zf.infolist()
-        if len(infos) > MAX_ZIP_ENTRIES:
-            raise RuntimeError(f"Blocked suspicious .xlsx archive ({len(infos)} entries > {MAX_ZIP_ENTRIES}): {filename}")
-        total_uncompressed = sum(max(0, int(getattr(i, "file_size", 0) or 0)) for i in infos)
-        if total_uncompressed > MAX_UNCOMPRESSED_TOTAL:
-            raise RuntimeError(
-                f"Blocked oversized/ZIP-bomb .xlsx archive ({total_uncompressed:,} uncompressed bytes > {MAX_UNCOMPRESSED_TOTAL:,}): {filename}"
-            )
-        names = set(zf.namelist())
-        shared_strings: list[str] = []
-        if "xl/sharedStrings.xml" in names:
-            root_ss = _safe_parse_xml_bytes(zf.read("xl/sharedStrings.xml"), label=f"{filename}:sharedStrings.xml")
-            for si in root_ss.iter():
-                if si.tag.endswith("}si") or si.tag == "si":
-                    txt = "".join(t.text or "" for t in si.iter() if t.tag.endswith("}t") or t.tag == "t")
-                    shared_strings.append(txt)
-
-        sheet_titles: list[str] = []
-        if "xl/workbook.xml" in names:
-            root_wb = _safe_parse_xml_bytes(zf.read("xl/workbook.xml"), label=f"{filename}:workbook.xml")
-            for sh in root_wb.iter():
-                if sh.tag.endswith("}sheet") or sh.tag == "sheet":
-                    nm = sh.attrib.get("name")
-                    if nm:
-                        sheet_titles.append(nm)
-
-        sheet_files = sorted(
-            [n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")],
-            key=lambda s: int("".join(ch for ch in pathlib.Path(s).stem if ch.isdigit()) or "0"),
-        )[:MAX_SHEETS]
-        if not sheet_files:
-            raise RuntimeError(f"No worksheets found inside .xlsx workbook: {filename}")
-
-        blocks: list[str] = []
-        for s_idx, sf in enumerate(sheet_files):
-            root_sh = _safe_parse_xml_bytes(zf.read(sf), label=f"{filename}:{sf}")
-            parsed_rows: list[list[str]] = []
-            max_cols = 0
-            for row_el in root_sh.iter():
-                if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
-                    continue
-                row_map: dict[int, str] = {}
-                next_col = 0
-                for c_el in row_el:
-                    if not (c_el.tag.endswith("}c") or c_el.tag == "c"):
-                        continue
-                    ref = c_el.attrib.get("r", "")
-                    col_i = _xlsx_col_ref_to_idx(ref) if ref else next_col
-                    next_col = col_i + 1
-                    c_type = c_el.attrib.get("t", "")
-                    val_str = ""
-                    if c_type == "inlineStr":
-                        val_str = "".join(t.text or "" for t in c_el.iter() if t.tag.endswith("}t") or t.tag == "t")
-                    else:
-                        v_el = next((ch for ch in c_el if ch.tag.endswith("}v") or ch.tag == "v"), None)
-                        raw_v = (v_el.text or "").strip() if v_el is not None else ""
-                        if c_type == "s" and raw_v.isdigit():
-                            ss_i = int(raw_v)
-                            val_str = shared_strings[ss_i] if 0 <= ss_i < len(shared_strings) else raw_v
-                        elif c_type == "b":
-                            val_str = "TRUE" if raw_v == "1" else "FALSE"
-                        else:
-                            if raw_v and ("." in raw_v or "e" in raw_v.lower()):
-                                try:
-                                    fv = float(raw_v)
-                                    rv = round(fv, 6)
-                                    if abs(fv - rv) < 1e-9:
-                                        val_str = f"{rv:.6f}".rstrip("0").rstrip(".")
-                                    else:
-                                        val_str = raw_v
-                                except ValueError:
-                                    val_str = raw_v
-                            else:
-                                val_str = raw_v
-                    row_map[col_i] = val_str.strip()
-                if any(v for v in row_map.values()):
-                    row_max = max(row_map.keys()) + 1
-                    max_cols = max(max_cols, row_max)
-                    parsed_rows.append([row_map.get(i, "") for i in range(row_max)])
-                if len(parsed_rows) >= max_rows_per_sheet:
-                    break
-            if not parsed_rows:
-                continue
-            # Separate leading 1-cell report title/banner rows (common in QuickBooks/NetSuite Excel exports)
-            banner_lines: list[str] = []
-            while len(parsed_rows) >= 3:
-                non_empty_top = [c for c in parsed_rows[0] if c]
-                if len(non_empty_top) >= 2:
-                    break
-                if non_empty_top:
-                    banner_lines.append(non_empty_top[0])
-                parsed_rows.pop(0)
-            buf = _io.StringIO()
-            writer = _csv.writer(buf, lineterminator="\n")
-            for r in parsed_rows:
-                writer.writerow(r + [""] * (max_cols - len(r)))
-            sh_title = sheet_titles[s_idx] if s_idx < len(sheet_titles) else f"Sheet{s_idx + 1}"
-            banner_note = ("\nSheet Notes: " + " | ".join(banner_lines)) if banner_lines else ""
-            blocks.append(f"Attached Excel Sheet — {filename} [{sh_title}]:{banner_note}\n```csv\n{buf.getvalue().strip()}\n```")
-        if not blocks:
-            raise RuntimeError(f"Workbook '{filename}' contains only empty sheets.")
-        return "\n\n".join(blocks)
+def extract_xlsx_as_csv_blocks(
+    raw_bytes: bytes,
+    filename: str = "workbook.xlsx",
+    max_rows_per_sheet: int = cubit_ingestion.DEFAULT_MAX_ROWS_PER_SHEET,
+) -> str:
+    """Backwards-compatible delegate to cubit_ingestion.extract_xlsx_as_csv_blocks."""
+    return cubit_ingestion.extract_xlsx_as_csv_blocks(
+        raw_bytes,
+        filename=filename,
+        max_rows_per_sheet=max_rows_per_sheet,
+    )
 
 
 def load_attached_files(paths: list[str], max_bytes_per_file: int = 500_000) -> str:
     """
-    Loads one or more local text/CSV/TSV/Excel(.xlsx)/Markdown/JSON files for direct Cubit analysis.
-    Wraps CSV/TSV/Excel sheets in fenced blocks so `cubit_verifier` automatically audits embedded tables.
+    Backwards-compatible delegate to cubit_ingestion.load_attached_files.
+    Loads CSV/TSV/Excel(.xlsx)/PDF(.pdf)/Markdown/TXT/JSON files for direct Cubit analysis.
     """
-    blocks: list[str] = []
-    for raw_p in paths:
-        p_str = (raw_p or "").strip().strip('"').strip("'")
-        if not p_str:
-            continue
-        p = pathlib.Path(p_str)
-        if not p.is_absolute() and not p.exists():
-            cand = PROJECT_ROOT / p
-            if cand.exists():
-                p = cand
-        if not p.exists() or not p.is_file():
-            raise RuntimeError(f"Attached file not found: {p_str}")
-        raw_bytes = p.read_bytes()
-        ext = p.suffix.lower()
-        if ext == ".xlsx":
-            if len(raw_bytes) > max_bytes_per_file * 4:
-                raise RuntimeError(f"Excel file exceeds size cap ({max_bytes_per_file * 4:,} bytes): {p.name}")
-            blocks.append(extract_xlsx_as_csv_blocks(raw_bytes, filename=p.name))
-            continue
-        truncated = False
-        if len(raw_bytes) > max_bytes_per_file:
-            raw_bytes = raw_bytes[:max_bytes_per_file]
-            truncated = True
-        try:
-            content = raw_bytes.decode("utf-8-sig").strip()
-        except UnicodeDecodeError:
-            try:
-                content = raw_bytes.decode("cp1252").strip()
-            except UnicodeDecodeError as exc:
-                raise RuntimeError(f"Attached file is not readable text/CSV: {p.name}") from exc
-        if truncated:
-            content += f"\n... [truncated at {max_bytes_per_file:,} bytes]"
-        if ext in (".csv", ".tsv"):
-            lang = "tsv" if ext == ".tsv" else "csv"
-            blocks.append(f"Attached File — {p.name}:\n```{lang}\n{content}\n```")
-        else:
-            blocks.append(f"Attached File — {p.name}:\n{content}")
-    return "\n\n".join(blocks)
+    return cubit_ingestion.load_attached_files(
+        paths,
+        max_bytes_per_file=max_bytes_per_file,
+        project_root=PROJECT_ROOT,
+    )
 
 
 def run_interactive_repl(
@@ -2469,7 +2312,7 @@ def run_interactive_repl(
                 "  /frontier             Toggle forcing Frontier tier directly\n"
                 "  /work                 Toggle showing ===WORK=== below ===ANSWER===\n"
                 "  /save                 Toggle auto-saving runs to runs/\n"
-                "  /attach <file_path>   Attach a local CSV/TSV/XLSX/MD/TXT file to your next prompts\n"
+                "  /attach <file_path>   Attach a local CSV/TSV/XLSX/PDF/MD/TXT file to your next prompts\n"
                 "  /files                List currently attached local files\n"
                 "  /detach               Clear all attached local files\n"
                 "  /multi                Toggle parallel multi-lens orchestration\n"
@@ -2585,7 +2428,7 @@ def run_interactive_repl(
                 load_attached_files([arg])
                 state["attachments"].append(arg)
                 print(f"[Cubit] Attached ({len(state['attachments'])} active): {arg}")
-            except RuntimeError as exc:
+            except (RuntimeError, ValueError) as exc:
                 print(f"[Cubit] {exc}")
             continue
 
@@ -2611,7 +2454,7 @@ def run_interactive_repl(
                 att_blk = load_attached_files(state["attachments"])
                 if att_blk:
                     eff_prompt = f"{arg}\n\n{att_blk}"
-            except RuntimeError as exc:
+            except (RuntimeError, ValueError) as exc:
                 print(f"[Cubit] Attachment error: {exc}")
                 continue
 
@@ -2822,7 +2665,7 @@ def main() -> int:
     parser.add_argument("-i", "--chat", action="store_true", help="Launch interactive Cubit REPL session")
     parser.add_argument("--pack", default=None, help="Guideline pack name (default: enterprise; e.g. builder)")
     parser.add_argument("--note", default=None, help="Path to a Markdown/text file to use as the prompt")
-    parser.add_argument("--attach", action="append", default=[], help="Attach local CSV/TSV/XLSX/MD/TXT/JSON file(s) to analyze (repeatable)")
+    parser.add_argument("--attach", action="append", default=[], help="Attach local CSV/TSV/XLSX/PDF/MD/TXT/JSON file(s) to analyze (repeatable)")
     parser.add_argument("--force-mode", choices=VALID_MODES, default=None, help="Force a specific reasoning mode")
     parser.add_argument("--multi-mode", nargs="*", default=None, help="Run multiple Cubit modes simultaneously")
     parser.add_argument("--no-synthesis", action="store_true", help="Print parallel lenses without Matrix synthesis")
@@ -3050,7 +2893,7 @@ def main() -> int:
             print(f"\nSaved run note -> {saved}")
 
         return 0
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

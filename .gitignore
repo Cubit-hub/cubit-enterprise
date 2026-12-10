@@ -4,6 +4,9 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
+# Local virtual environments
+.venv/
+
 # Secrets & local environment files
 .env
 .env.*

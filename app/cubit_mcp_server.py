@@ -36,7 +36,7 @@ TOOLS = [
         "name": "cubit_verify",
         "description": (
             "Zero-cost ($0) deterministic Python verifier for financial/operational memos, CSV/TSV/Markdown tables, "
-            "Excel (.xlsx) files, dates, deadlines, ratios, duplicates, mixed currencies, negative margins, and cross-table totals."
+            "Excel (.xlsx) and PDF (.pdf) files, dates, deadlines, ratios, duplicates, mixed currencies, negative margins, and cross-table totals."
         ),
         "inputSchema": {
             "type": "object",
@@ -48,7 +48,7 @@ TOOLS = [
                 "attach_files": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional list of local file paths (.csv, .tsv, .xlsx, .md, .txt, .json) to attach and verify.",
+                    "description": "Optional list of local file paths (.csv, .tsv, .xlsx, .pdf, .md, .txt, .json) to attach and verify.",
                 },
             },
         },
@@ -96,7 +96,7 @@ TOOLS = [
                 "attach_files": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional local files (.csv, .tsv, .xlsx, .md, .txt) to attach.",
+                    "description": "Optional local files (.csv, .tsv, .xlsx, .pdf, .md, .txt, .json) to attach.",
                 },
                 "mode": {"type": "string", "description": "Optional mode (auto|audit|resolve|concord|matrix). Default: auto."},
                 "tier": {"type": "string", "description": "Execution tier (fast|hybrid|specialist|frontier). Default: fast."},

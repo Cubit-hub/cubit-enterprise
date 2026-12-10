@@ -1,9 +1,9 @@
 """
-Cubit v1.0.0-alpha Local Web App (Pure Python Stdlib — Zero Dependencies).
+Cubit v1.0.0-alpha Local Web App (In-Memory Pre-Check Desk).
 
 Provides a browser interface to drag and drop local .csv, .tsv, .xlsx (Excel),
-.md, .txt, or .json files, run instant $0 deterministic pre-checks, or run a full
-Cubit v1.0.0-alpha neuro-symbolic decision/pre-check report.
+.pdf (PDF), .md, .txt, or .json files, run instant $0 deterministic pre-checks,
+or run a full Cubit v1.0.0-alpha neuro-symbolic decision/pre-check report.
 
 Ephemeral privacy by design: uploaded files are processed strictly in memory and
 never written to disk.
@@ -28,12 +28,13 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 import Cubit as cubit
+import cubit_ingestion as ingestion
 import cubit_verifier as cv
 from cubit_output import parse_cubit_response
 
 WEB_APP_VERSION = cubit.CUBIT_VERSION
 
-MAX_BODY_BYTES = 5 * 1024 * 1024  # 5 MB request cap
+MAX_BODY_BYTES = 15 * 1024 * 1024  # 15 MB request cap (accommodates base64-encoded PDFs & workbooks)
 AUDIT_RATE_LIMIT_PER_MIN = 20
 _RATE_LOCK = threading.Lock()
 _AUDIT_RATE_BUCKETS: dict[str, list[float]] = {}
@@ -151,8 +152,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="panel">
     <div id="dropzone" class="dropzone">
       <strong>Drag & drop files here</strong> (or click to browse)<br />
-      <span style="color:var(--muted);font-size:0.86rem;">Supports Excel (.xlsx), CSV, TSV, Markdown, TXT, and JSON — multiple files allowed</span>
-      <input id="fileInput" type="file" multiple accept=".csv,.tsv,.xlsx,.md,.txt,.json" class="hidden" />
+      <span style="color:var(--muted);font-size:0.86rem;">Supports Excel (.xlsx), PDF (.pdf), CSV, TSV, Markdown, TXT, and JSON — multiple files allowed</span>
+      <input id="fileInput" type="file" multiple accept=".csv,.tsv,.xlsx,.pdf,.md,.txt,.json" class="hidden" />
     </div>
     <div id="filesList" class="files-list"></div>
 
@@ -244,21 +245,21 @@ function renderFiles() {
 
 async function ingestFiles(fileList) {
   for (const file of fileList) {
-    const isBinary = file.name.toLowerCase().endsWith(".xlsx");
+    const lowerName = file.name.toLowerCase();
+    const isBinary = lowerName.endsWith(".xlsx") || lowerName.endsWith(".pdf");
     const content = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error("Failed to read " + file.name));
       reader.onload = () => {
         if (isBinary) {
-          const bytes = new Uint8Array(reader.result);
-          let bin = "";
-          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-          resolve(btoa(bin));
+          const dataUrl = String(reader.result || "");
+          const commaIdx = dataUrl.indexOf(",");
+          resolve(commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl);
         } else {
           resolve(String(reader.result || ""));
         }
       };
-      if (isBinary) reader.readAsArrayBuffer(file);
+      if (isBinary) reader.readAsDataURL(file);
       else reader.readAsText(file);
     });
     attachedFiles.push({ name: file.name, size: file.size, encoding: isBinary ? "base64" : "utf8", content });
@@ -492,10 +493,12 @@ def build_combined_prompt_from_payload(payload: dict) -> str:
         raw_content = str(f_obj.get("content") or "")
         if not raw_content:
             continue
-        if ext == ".xlsx" or enc == "base64":
+        if ext in (".xlsx", ".pdf") or enc == "base64":
             raw_bytes = base64.b64decode(raw_content)
             if ext == ".xlsx":
-                file_blocks.append(cubit.extract_xlsx_as_csv_blocks(raw_bytes, filename=fname))
+                file_blocks.append(ingestion.extract_xlsx_as_csv_blocks(raw_bytes, filename=fname))
+            elif ext == ".pdf":
+                file_blocks.append(ingestion.extract_pdf_text_blocks(raw_bytes, filename=fname))
             else:
                 txt = raw_bytes.decode("utf-8-sig", errors="replace").strip()
                 file_blocks.append(f"Attached File — {fname}:\n{txt}")
