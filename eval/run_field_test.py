@@ -38,6 +38,9 @@ SUPPORTED_EXTENSIONS = frozenset({".xlsx", ".csv", ".tsv", ".pdf", ".md", ".txt"
 DEFAULT_SAMPLES_DIR = REPO_ROOT / "field_test_samples"
 DEFAULT_REPORTS_DIR = REPO_ROOT / "field_test_reports"
 DEFAULT_MAX_BUDGET_USD = 1.50
+# Give Arm B generous output headroom (Gemini counts thoughts + visible text together
+# against maxOutputTokens, so 4096 with a 2048 thinking budget can clip long workbook reports).
+BASELINE_MAX_OUTPUT_TOKENS = max(8192, int(cubit.FRONTIER_MAX_OUTPUT_TOKENS))
 
 _WARNING_LINE_RE = re.compile(r"^\[(?:WARNING|NOTE):[^\]]+\]$", flags=re.MULTILINE)
 _JSON_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$", flags=re.IGNORECASE | re.DOTALL)
@@ -124,7 +127,7 @@ def estimate_file_worst_case_cost_usd(
     sub_calls = [
         {"model": fast_m, "prompt_tokens": est_prompt_tok, "completion_tokens": 1800, "thoughts_tokens": 512, "cached_tokens": 0},
         {"model": fast_m, "prompt_tokens": est_prompt_tok + 1200, "completion_tokens": 1200, "thoughts_tokens": 0, "cached_tokens": 0},
-        {"model": front_m, "prompt_tokens": est_prompt_tok, "completion_tokens": 2000, "thoughts_tokens": 1024, "cached_tokens": 0},
+        {"model": front_m, "prompt_tokens": est_prompt_tok, "completion_tokens": 3500, "thoughts_tokens": 2048, "cached_tokens": 0},
         {"model": front_m, "prompt_tokens": est_prompt_tok + 3200, "completion_tokens": 600, "thoughts_tokens": 512, "cached_tokens": 0},
     ]
     if triggers_prose_math:
@@ -132,6 +135,18 @@ def estimate_file_worst_case_cost_usd(
             {"model": fast_m, "prompt_tokens": est_prompt_tok, "completion_tokens": 512, "thoughts_tokens": 0, "cached_tokens": 0}
         )
     return round(cubit.estimate_subcall_cost_usd(sub_calls), 6)
+
+
+def _extract_usage_telemetry(usage: Any) -> dict[str, Any]:
+    u = usage if isinstance(usage, dict) else {}
+    return {
+        "finish_reason": str(u.get("finish_reason") or "").strip(),
+        "prompt_tokens": int(u.get("prompt", 0) or 0),
+        "completion_tokens": int(u.get("completion", 0) or 0),
+        "thoughts_tokens": int(u.get("thoughts", 0) or 0),
+        "cached_tokens": int(u.get("cached", 0) or 0),
+        "total_tokens": int(u.get("total", 0) or 0),
+    }
 
 
 def _estimate_generation_cost_usd(gen: Any) -> float:
@@ -272,7 +287,8 @@ def _run_blind_frontier_judge(
         response_mime_type="application/json",
     )
     cost_usd = _estimate_generation_cost_usd(gen)
-    tokens = int((getattr(gen, "usage", None) or {}).get("total", 0) or 0)
+    judge_usage = _extract_usage_telemetry(getattr(gen, "usage", None))
+    tokens = judge_usage["total_tokens"]
 
     try:
         parsed = json.loads(_strip_json_fences(gen.text))
@@ -285,6 +301,10 @@ def _run_blind_frontier_judge(
                 "baseline_scores": {},
                 "presentation_order": "A=cubit,B=baseline" if cubit_is_a else "A=baseline,B=cubit",
                 "judge_model": getattr(gen, "model_used", jm),
+                "finish_reason": judge_usage["finish_reason"],
+                "prompt_tokens": judge_usage["prompt_tokens"],
+                "completion_tokens": judge_usage["completion_tokens"],
+                "thoughts_tokens": judge_usage["thoughts_tokens"],
             },
             cost_usd,
             tokens,
@@ -311,6 +331,10 @@ def _run_blind_frontier_judge(
             "baseline_scores": {k: baseline_scores.get(k) for k in JUDGE_CRITERIA},
             "presentation_order": "A=cubit,B=baseline" if cubit_is_a else "A=baseline,B=cubit",
             "judge_model": getattr(gen, "model_used", jm),
+            "finish_reason": judge_usage["finish_reason"],
+            "prompt_tokens": judge_usage["prompt_tokens"],
+            "completion_tokens": judge_usage["completion_tokens"],
+            "thoughts_tokens": judge_usage["thoughts_tokens"],
         },
         cost_usd,
         tokens,
@@ -355,7 +379,8 @@ def build_markdown_report(summary: dict[str, Any]) -> str:
         f"- **Mode:** `{summary['mode']}`",
         f"- **Pack:** `{summary['pack']}`",
         f"- **Arm A:** Cubit (`tier=" + '"fast"' + "`, `enable_verifier=True`, `enable_prose_math=True`, `enable_precedents=True`)",
-        f"- **Arm B:** Frontier Text-Only Baseline (No Code Execution) — `{summary['baseline_model']}`",
+        f"- **Arm B:** Frontier Text-Only Baseline (No Code Execution) — `{summary['baseline_model']}` "
+        f"(`max_output_tokens={summary.get('baseline_max_output_tokens', BASELINE_MAX_OUTPUT_TOKENS)}`)",
         f"- **Blind Judge:** `{summary['judge_model']}` (blind-normalized, alternating A/B presentation order)",
         f"- **Budget Cap:** `${summary['max_budget_usd']:.2f}` | **Budget Halted Early:** `{summary['budget_cap_triggered']}`",
         "",
@@ -567,11 +592,13 @@ def run_field_test(
             user_text=review_prompt,
             system_instruction=BASELINE_SYSTEM_PROMPT,
             temperature=0.2,
-            max_output_tokens=cubit.FRONTIER_MAX_OUTPUT_TOKENS,
+            max_output_tokens=BASELINE_MAX_OUTPUT_TOKENS,
             thinking_budget=cubit.FRONTIER_THINKING_BUDGET,
         )
         base_cost = _estimate_generation_cost_usd(base_gen)
-        base_tok = int((getattr(base_gen, "usage", None) or {}).get("total", 0) or 0)
+        cubit_usage = _extract_usage_telemetry(getattr(cubit_res, "usage", None))
+        base_usage = _extract_usage_telemetry(getattr(base_gen, "usage", None))
+        base_tok = base_usage["total_tokens"]
 
         # Blind Frontier Judge
         judge_res, judge_cost, judge_tok = _run_blind_frontier_judge(
@@ -615,18 +642,36 @@ def run_field_test(
             if isinstance(bs, (int, float)):
                 score_accum["baseline"][crit].append(float(bs))
 
+        trunc_warnings = list(base_entry.get("warnings") or [])
+        if cubit_usage["finish_reason"].upper() == "MAX_TOKENS":
+            trunc_warnings.append("[WARNING: Arm A (Cubit) hit MAX_TOKENS truncation]")
+        if base_usage["finish_reason"].upper() == "MAX_TOKENS":
+            trunc_warnings.append("[WARNING: Arm B (Baseline) hit MAX_TOKENS truncation]")
+        if str(judge_res.get("finish_reason") or "").upper() == "MAX_TOKENS":
+            trunc_warnings.append("[WARNING: Blind Judge hit MAX_TOKENS truncation]")
+
         base_entry.update({
             "status": "COMPLETED",
+            "warnings": trunc_warnings,
             "cubit": {
                 "model_used": getattr(cubit_res, "model_used", ""),
                 "tier_used": getattr(cubit_res, "model_tier_used", ""),
                 "verifier_checks": list(getattr(cubit_res, "verifier_checks", []) or []),
+                "finish_reason": cubit_usage["finish_reason"],
+                "prompt_tokens": cubit_usage["prompt_tokens"],
+                "completion_tokens": cubit_usage["completion_tokens"],
+                "thoughts_tokens": cubit_usage["thoughts_tokens"],
                 "tokens": cubit_tok,
                 "cost_usd": cubit_cost,
             },
             "baseline": {
                 "label": "Frontier Text-Only Baseline (No Code Execution)",
                 "model_used": getattr(base_gen, "model_used", eff_baseline),
+                "max_output_tokens": BASELINE_MAX_OUTPUT_TOKENS,
+                "finish_reason": base_usage["finish_reason"],
+                "prompt_tokens": base_usage["prompt_tokens"],
+                "completion_tokens": base_usage["completion_tokens"],
+                "thoughts_tokens": base_usage["thoughts_tokens"],
                 "tokens": base_tok,
                 "cost_usd": base_cost,
             },
@@ -653,6 +698,7 @@ def run_field_test(
         "mode": "live",
         "pack": pack,
         "baseline_model": eff_baseline,
+        "baseline_max_output_tokens": BASELINE_MAX_OUTPUT_TOKENS,
         "judge_model": eff_judge,
         "max_budget_usd": max_budget_usd,
         "budget_cap_triggered": budget_cap_triggered,

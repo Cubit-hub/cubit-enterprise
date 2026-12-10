@@ -302,6 +302,97 @@ class TestFieldTestHarnessOffline(unittest.TestCase):
             self.assertEqual(json_data["totals"]["cubit_wins"], 2)
             self.assertEqual(json_data["version"], cubit.CUBIT_VERSION)
 
+    def test_baseline_unstarved_output_cap_and_max_tokens_truncation_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as td_samples, tempfile.TemporaryDirectory() as td_reports:
+            sdir = pathlib.Path(td_samples)
+            rdir = pathlib.Path(td_reports)
+
+            (sdir / "01_ap.xlsx").write_bytes(_make_sample_xlsx_bytes())
+
+            baseline_kwargs: list[dict] = []
+
+            def _fake_routed(**kwargs):
+                return cubit.RoutedExecutionResult(
+                    text="===ANSWER===\nFound $5,000 sum error.\n===WORK===\n- Verified.",
+                    mode="audit",
+                    model_used=cubit.MODEL_FAST,
+                    model_tier_used="fast",
+                    usage={
+                        "prompt": 1000,
+                        "completion": 300,
+                        "thoughts": 120,
+                        "cached": 0,
+                        "total": 1420,
+                        "finish_reason": "STOP",
+                    },
+                    total_tokens=1420,
+                    verifier_checks=["TABLE_SUM_MISMATCH"],
+                )
+
+            def _fake_gen(**kwargs):
+                if kwargs.get("response_mime_type") == "application/json":
+                    return cubit.GenerationResult(
+                        text=json.dumps({
+                            "response_a": {"factual_math_accuracy": 5, "caught_discrepancies": 5, "false_alarms_control": 5, "practical_usefulness": 5},
+                            "response_b": {"factual_math_accuracy": 5, "caught_discrepancies": 5, "false_alarms_control": 5, "practical_usefulness": 4},
+                            "winner": "response_a",
+                            "rationale": "Response B truncated mid-sentence.",
+                        }),
+                        model_used=cubit.MODEL_FRONTIER,
+                        usage={
+                            "prompt": 1500,
+                            "completion": 190,
+                            "thoughts": 210,
+                            "cached": 0,
+                            "total": 1900,
+                            "finish_reason": "STOP",
+                        },
+                    )
+                baseline_kwargs.append(kwargs)
+                return cubit.GenerationResult(
+                    text="Truncated partial analysis...",
+                    model_used=cubit.MODEL_FRONTIER,
+                    usage={
+                        "prompt": 1000,
+                        "completion": 6100,
+                        "thoughts": 2048,
+                        "cached": 0,
+                        "total": 9148,
+                        "finish_reason": "MAX_TOKENS",
+                    },
+                )
+
+            with (
+                mock.patch.object(cubit, "run_cubit_routed", side_effect=_fake_routed),
+                mock.patch.object(cubit, "generate_content_detailed", side_effect=_fake_gen),
+            ):
+                summary = rft.run_field_test(
+                    samples_dir=sdir,
+                    reports_dir=rdir,
+                    live=True,
+                    max_budget_usd=1.50,
+                    api_key="mock-key",
+                )
+
+            # Arm B receives >= 8192 output tokens so thoughts + visible text are not starved
+            self.assertEqual(len(baseline_kwargs), 1)
+            self.assertGreaterEqual(int(baseline_kwargs[0]["max_output_tokens"]), 8192)
+            self.assertEqual(summary["baseline_max_output_tokens"], rft.BASELINE_MAX_OUTPUT_TOKENS)
+
+            frec = summary["files"][0]
+            self.assertEqual(frec["cubit"]["finish_reason"], "STOP")
+            self.assertEqual(frec["cubit"]["thoughts_tokens"], 120)
+            self.assertEqual(frec["baseline"]["finish_reason"], "MAX_TOKENS")
+            self.assertEqual(frec["baseline"]["completion_tokens"], 6100)
+            self.assertEqual(frec["baseline"]["thoughts_tokens"], 2048)
+            self.assertEqual(frec["judge"]["finish_reason"], "STOP")
+
+            # MAX_TOKENS truncation is flagged visibly in both JSON warnings and Markdown report
+            self.assertTrue(any("Arm B (Baseline) hit MAX_TOKENS truncation" in w for w in frec["warnings"]))
+            md_text = pathlib.Path(summary["report_md_path"]).read_text(encoding="utf-8")
+            self.assertIn("Arm B (Baseline) hit MAX_TOKENS truncation", md_text)
+            self.assertIn("max_output_tokens=8192", md_text)
+
 
 if __name__ == "__main__":
     unittest.main()

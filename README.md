@@ -1,5 +1,7 @@
 # Cubit Enterprise (`v1.0.0-alpha`)
 
+[![Cubit Enterprise MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/Cubit-hub/cubit-enterprise/badges/score.svg)](https://glama.ai/mcp/servers/Cubit-hub/cubit-enterprise)
+
 **Local-first, `$0` financial & operational spreadsheet pre-check desk and MCP verifier.**
 
 Catch broken P&L or ledger totals, row-multiplication errors, duplicate invoices (while preserving credit memos), mixed currencies, and buried money-losing rows **before money moves or contracts get signed**—strictly in memory on your own machine, with zero cloud upload required for deterministic checks.
