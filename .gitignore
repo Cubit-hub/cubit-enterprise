@@ -22,6 +22,9 @@ __pycache__/
 # Local run & evaluation outputs
 runs/
 eval_runs/
+field_test_reports/
+field_test_samples/*
+!field_test_samples/README.md
 output/
 outputs/
 *.sqlite
