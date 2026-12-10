@@ -453,6 +453,32 @@ def _is_grand_total_label(lbl_low: str) -> bool:
     return lbl_low in ("total", "sum", "overall", "all", "combined", "grand total")
 
 
+_NON_ADDITIVE_SUM_COL_RE = re.compile(
+    r"(?:\b(?:cik|id|code|zip|postal|year|sku|ticker|symbol|phone|eps|price|multiple|pe|p/e)\b|\bper\s+share\b)",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_valid_grand_total_row(row_idx: int, row: list[str], total_rows_count: int) -> bool:
+    """
+    Validates whether a row is a genuine flat grand-total row rather than an entity row
+    whose ticker/ID happens to equal 'ALL' (e.g., NYSE: ALL — Allstate Corp.).
+    """
+    lbl_low = (row[0] or "").lower().strip("*_ ") if row else ""
+    if not _is_grand_total_label(lbl_low):
+        return False
+    # Flat grand totals sit at the bottom of a table (last 2 rows), not mid-table
+    if row_idx < total_rows_count - 2:
+        return False
+    # Ambiguous labels ('all', 'overall', 'combined') must not carry populated text entity descriptors
+    if lbl_low in ("all", "overall", "combined"):
+        for cell in row[1:]:
+            val, is_err, is_ph = _parse_additive_cell(cell)
+            if is_err and not is_ph and val is None:
+                return False
+    return True
+
+
 def _is_section_total_label(lbl_low: str) -> bool:
     return lbl_low.startswith(("total ", "subtotal", "sub-total", "sub total"))
 
@@ -544,7 +570,7 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
         is_truncated_tbl = _table_is_truncated(text, tbl_pos, rows)
 
         row_labels_low = [(r[0] or "").lower().strip("*_ ") for r in rows]
-        grand_tot_idxs = [i for i, lbl in enumerate(row_labels_low) if _is_grand_total_label(lbl)]
+        grand_tot_idxs = [i for i, r in enumerate(rows) if _is_valid_grand_total_row(i, r, len(rows))]
         sec_tot_idxs = [i for i, lbl in enumerate(row_labels_low) if _is_section_total_label(lbl)]
         derived_idxs = [i for i, lbl in enumerate(row_labels_low) if _is_derived_statement_label(lbl)]
         all_summary_idxs = sorted(set(grand_tot_idxs + sec_tot_idxs + derived_idxs))
@@ -630,6 +656,7 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                     "%" in h_low
                     or "/" in h_low
                     or "per " in h_low
+                    or bool(_NON_ADDITIVE_SUM_COL_RE.search(h_low))
                     or any(k in h_low for k in ("rate", "pct", "percent", "ratio", "avg", "mean", "margin", "ndr", "conversion", "term", "duration", "tenure", "period"))
                 ):
                     continue

@@ -614,6 +614,35 @@ class TestRealWorldFinancialMathAndProseEdgeCases(unittest.TestCase):
         )
         self.assertEqual(issues, [])
 
+    def test_sp500_allstate_ticker_and_id_eps_columns_trigger_zero_false_alarms(self) -> None:
+        # Real-world S&P 500 financials layout where ticker 'ALL' (Allstate) appears mid-table AND at bottom
+        sp500_mid = (
+            "Symbol,Name,Sector,CIK,Revenue,EPS Diluted,Unit Price\n"
+            "MMM,3M,Industrials,0000066740,24948000000,6.00,$120\n"
+            "ALL,Allstate,Insurance,0000899051,67685000000,38.06,$190\n"
+            "ABT,Abbott,Health Care,0000001800,44328000000,7.50,$110\n"
+            "ACN,Accenture,IT Services,0001467373,74183445000,12.10,$310\n"
+        )
+        self.assertEqual(cv.run_deterministic_verifiers(sp500_mid).checks, [])
+
+        # Even if 'ALL' is the final row, populated entity text ('Allstate', 'Insurance') prevents false grand total
+        sp500_end = (
+            "Symbol,Name,Sector,CIK,Revenue,EPS Diluted\n"
+            "MMM,3M,Industrials,0000066740,24948000000,6.00\n"
+            "ABT,Abbott,Health Care,0000001800,44328000000,7.50\n"
+            "ALL,Allstate,Insurance,0000899051,67685000000,38.06\n"
+        )
+        self.assertEqual(cv.run_deterministic_verifiers(sp500_end).checks, [])
+
+        # Identifier (CIK) and per-share (EPS) columns must NOT trigger sum mismatches even on a real Total row
+        real_total_with_ids = (
+            "Vendor,CIK,EPS Diluted,Spend\n"
+            "Alpha,0000100,4.50,$10000\n"
+            "Beta,0000200,5.50,$15000\n"
+            "Total,0000100,5.00,$25000\n"
+        )
+        self.assertEqual(cv.run_deterministic_verifiers(real_total_with_ids).checks, [])
+
 
 if __name__ == "__main__":
     unittest.main()
