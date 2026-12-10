@@ -352,21 +352,26 @@ class TestDeterministicVerifiersAndHardening(unittest.TestCase):
         self.assertEqual(len(ct_c), 1)
         self.assertAlmostEqual(ct_c[0].details["diff"], 30000.0, places=2)
 
-        rep_st = cv.run_deterministic_verifiers("Procurement offers 20% + 15% + 10% stacked discounts totaling 45% off list price.")
+        # Legacy unscoped prose regexes are OFF by default (opt-in only via include_legacy_prose_regex=True)
+        stacked_prose = "Procurement offers 20% + 15% + 10% stacked discounts totaling 45% off list price."
+        self.assertEqual(cv.run_deterministic_verifiers(stacked_prose).checks, [])
+        rep_st = cv.run_deterministic_verifiers(stacked_prose, include_legacy_prose_regex=True)
         st_c = [c for c in rep_st.checks if c.category == "STACKED_PERCENT_TRAP"]
         self.assertEqual(len(st_c), 1)
         self.assertAlmostEqual(st_c[0].details["true_effective_pct"], 38.8, places=1)
 
     def test_non_financial_verifiers_notice_staffing_and_clause_conflicts(self) -> None:
         p_not = "Today is 2026-04-15. Our vendor MSA auto-renews on 2026-06-01 and requires 60 days' prior written notice to cancel."
-        rep_not = cv.run_deterministic_verifiers(p_not)
+        self.assertEqual(cv.run_deterministic_verifiers(p_not).checks, [])
+        rep_not = cv.run_deterministic_verifiers(p_not, include_legacy_prose_regex=True)
         nc = [c for c in rep_not.checks if c.category == "CONTRACT_NOTICE_WINDOW_CHECK"]
         self.assertEqual(len(nc), 1)
         self.assertTrue(nc[0].details["missed"])
         self.assertEqual(nc[0].details["deadline_date"], "2026-04-02")
 
         p_stf = "We have 8 nurses working maximum 40 hours/week to maintain 24/7 ICU coverage with at least 2 nurses on duty at all times."
-        rep_stf = cv.run_deterministic_verifiers(p_stf)
+        self.assertEqual(cv.run_deterministic_verifiers(p_stf).checks, [])
+        rep_stf = cv.run_deterministic_verifiers(p_stf, include_legacy_prose_regex=True)
         sc = [c for c in rep_stf.checks if c.category == "STAFFING_SHIFT_COVERAGE_CHECK"]
         self.assertEqual(len(sc), 1)
         self.assertEqual(sc[0].details["min_headcount"], 9)
@@ -375,7 +380,8 @@ class TestDeterministicVerifiersAndHardening(unittest.TestCase):
             "MSA Section 4: Payment terms are Net 30, breach notification within 24 hours, and 99.95% monthly uptime SLA.\n"
             "Order Form Exhibit B: Payment terms are Net 90, breach notification within 72 hours, and 99.9% monthly uptime SLA."
         )
-        rep_cd = cv.run_deterministic_verifiers(p_cd)
+        self.assertEqual(cv.run_deterministic_verifiers(p_cd).checks, [])
+        rep_cd = cv.run_deterministic_verifiers(p_cd, include_legacy_prose_regex=True)
         attrs = {c.details["attribute"] for c in rep_cd.checks if c.category == "CROSS_DOC_CONFLICT_CHECK"}
         self.assertTrue({"payment terms", "breach notification window", "uptime SLA"}.issubset(attrs))
 

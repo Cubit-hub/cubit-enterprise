@@ -537,7 +537,7 @@ class VerificationReport:
         if not self.checks:
             return ""
         lines = [
-            "VERIFIED QUANTITATIVE PRE-CHECK (Deterministic Python — treat these exact figures as ground truth; do not contradict them):"
+            "DETERMINISTIC STRUCTURED-TABLE PRE-CHECKS (Python arithmetic on parsed tables — verify against context and do not silently drop or miscalculate these figures):"
         ]
         for chk in self.checks:
             lines.append(f"- [{chk.category}] {chk.summary}")
@@ -1939,7 +1939,7 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                     break
             if add_col is not None:
                 row_corr_map = corrected_row_vals_by_col.get(add_col, {})
-                seen_rows: dict[tuple[str, float], tuple[str, int, float]] = {}
+                seen_rows: dict[tuple[str, float, tuple[tuple[int, str], ...]], tuple[str, int, float]] = {}
                 for r_i, r in enumerate(seg_rows):
                     if add_col >= len(r):
                         continue
@@ -1951,7 +1951,16 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                     if val_raw is None or val_raw <= 0:
                         continue
                     val_eff = row_corr_map.get(r_i, val_raw)
-                    key = (lbl_norm, round(val_raw, 2))
+                    # Inspect ALL other non-empty columns (e.g., Date, Invoice ID, Order ID, SKU, Period)
+                    # so legitimate recurring line items with distinct distinguishing fields are NOT flagged.
+                    other_cols_sig: list[tuple[int, str]] = []
+                    for c_other in range(1, len(r)):
+                        if c_other == add_col:
+                            continue
+                        cell_norm = re.sub(r"\s+", " ", (r[c_other] or "").strip("*_` ").lower()).strip()
+                        if cell_norm:
+                            other_cols_sig.append((c_other, cell_norm))
+                    key = (lbl_norm, round(val_raw, 2), tuple(other_cols_sig))
                     if key in seen_rows:
                         orig_lbl, cnt, eff_v = seen_rows[key]
                         seen_rows[key] = (orig_lbl, cnt + 1, eff_v)
@@ -1961,7 +1970,7 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                 full_col_sum = sum(v for v in all_col_vals if v is not None and v > 0)
                 dup_items = [
                     ((cnt - 1) * val_k, orig_lbl, val_k, cnt, eff_v)
-                    for (_, val_k), (orig_lbl, cnt, eff_v) in seen_rows.items()
+                    for (_, val_k, _), (orig_lbl, cnt, eff_v) in seen_rows.items()
                     if cnt >= 2
                 ]
                 dup_items.sort(key=lambda x: x[0], reverse=True)
@@ -1980,8 +1989,8 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                             VerificationCheck(
                                 category="TABLE_DUPLICATE_ROW_CHECK",
                                 summary=(
-                                    f"Table {t_idx} lists identical line item '{orig_lbl}' ({_fmt_money(val_k)}) {cnt} times "
-                                    f"(potential double-counting of {_fmt_money(excess)} in '{headers[add_col]}'; {net_note})."
+                                    f"Table {t_idx} contains {cnt} identical rows for '{orig_lbl}' ({_fmt_money(val_k)}) — "
+                                    f"potential duplicate line item to verify (potential double-counting of {_fmt_money(excess)} in '{headers[add_col]}'; {net_note})."
                                 ),
                                 details={
                                     "table": t_idx,
@@ -2011,9 +2020,9 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                             VerificationCheck(
                                 category="TABLE_RECONCILED_NET_TOTAL",
                                 summary=(
-                                    f"Table {t_idx} '{headers[add_col]}' fully reconciled net total: after {prod_note}"
-                                    f"removing {len(dup_items)} duplicate line item(s) totaling {_fmt_money(total_eff_dup_excess)}, "
-                                    f"true net total is {_fmt_money(reconciled_net)}{st_note}."
+                                    f"Table {t_idx} '{headers[add_col]}' reconciled net total: after {prod_note}"
+                                    f"removing {len(dup_items)} potential duplicate line item(s) totaling {_fmt_money(total_eff_dup_excess)}, "
+                                    f"reconciled net total is {_fmt_money(reconciled_net)}{st_note}."
                                 ),
                                 details={
                                     "table": t_idx,
@@ -2335,14 +2344,23 @@ def verify_non_financial_constraints(text: str) -> list[VerificationCheck]:
     return checks
 
 
-def run_deterministic_verifiers(prompt: str) -> VerificationReport:
-    """Runs all general zero-cost deterministic Python verifiers on a prompt, deduplicating identical exposures."""
+def run_deterministic_verifiers(prompt: str, include_legacy_prose_regex: bool = False) -> VerificationReport:
+    """
+    Runs zero-cost deterministic Python verification on structured tables (Markdown/CSV/TSV).
+
+    Legacy unscoped English prose regex verifiers are quarantined behind
+    `include_legacy_prose_regex=True` (opt-in only, OFF by default) to prevent
+    cross-entity number mixing on unstructured multi-paragraph prose.
+    """
+    table_checks = verify_embedded_tables(prompt)
+    if not include_legacy_prose_regex:
+        return VerificationReport(checks=table_checks)
+
     checks: list[VerificationCheck] = []
     checks.extend(verify_base_rate_ppv(prompt))
     checks.extend(verify_rate_and_budget_caps(prompt))
     checks.extend(verify_timeline_deadlines(prompt))
     checks.extend(verify_non_financial_constraints(prompt))
-    table_checks = verify_embedded_tables(prompt)
     # Deduplicate PERCENT_BASE_EXPOSURE if TABLE_PERCENT_EXPOSURE already computed the exact same (pct, exposure)
     tbl_exposures = {
         (round(float(c.details.get("pct", 0)), 2), round(float(c.details.get("exposure", 0)), 0))
@@ -2825,4 +2843,37 @@ def verify_output_against_checks(output_text: str, report: VerificationReport | 
                 issues.append(
                     f"Failed to flag conflicting clause values for '{attr_n}' ({' vs. '.join(vals_c)})."
                 )
+        elif cat == "PROSE_CALC":
+            if not det.get("has_discrepancy"):
+                continue
+            ent = str(det.get("entity") or "Subject")
+            met = str(det.get("metric") or "calculation")
+            comp = det.get("computed_value")
+            claimed = det.get("claimed_value")
+            if isinstance(comp, (int, float)) and not isinstance(comp, bool):
+                comp_f = float(comp)
+                matched = _has(comp_f, tol_rel=0.04)
+                if not matched and 0.0 < abs(comp_f) < 1.0:
+                    matched = _has(comp_f * 100.0, tol_rel=0.04)
+                if not matched:
+                    claim_note = f" (not claimed {claimed})" if claimed is not None else ""
+                    issues.append(
+                        f"Missing verified prose calculation for {ent} — {met}: computed {comp_f:g}{claim_note}."
+                    )
+            elif isinstance(comp, str) and comp.strip():
+                comp_s = comp.strip()
+                matched_date = comp_s in output_text
+                if not matched_date:
+                    parsed_d = _parse_calendar_date(comp_s)
+                    if parsed_d is not None:
+                        alt_fmts = (
+                            f"{parsed_d.strftime('%B')} {parsed_d.day}, {parsed_d.year}",
+                            f"{parsed_d.strftime('%b')} {parsed_d.day}, {parsed_d.year}",
+                        )
+                        matched_date = any(af.lower() in out_low for af in alt_fmts)
+                if not matched_date:
+                    claim_note = f" (not claimed {claimed})" if claimed is not None else ""
+                    issues.append(
+                        f"Missing verified prose date calculation for {ent} — {met}: computed {comp_s}{claim_note}."
+                    )
     return issues

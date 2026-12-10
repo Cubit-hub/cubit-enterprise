@@ -49,6 +49,11 @@ except ImportError:
     cubit_verifier = None
 
 try:
+    import cubit_prose_math
+except ImportError:
+    cubit_prose_math = None
+
+try:
     import cubit_memory
 except ImportError:
     cubit_memory = None
@@ -321,7 +326,7 @@ SPECIALIST_LENSES: tuple[tuple[str, str], ...] = (
         "ROLE: Premise, Math & Evidence Specialist. "
         "Audit ONLY: (1) false/hidden premises, category errors, denominator manipulation, or sample/p-hacking bias; "
         "(2) exact arithmetic checks on every stated number, table total, segment mix, base rate, burn clock, and unit-cost ceiling "
-        "(treat any VERIFIED QUANTITATIVE PRE-CHECK figures as ground truth). "
+        "(verify and incorporate any DETERMINISTIC STRUCTURED-TABLE PRE-CHECKS and ENTITY-BOUND PROSE CALCULATIONS without dropping or miscalculating them). "
         "Output 4-6 crisp plain-English bullets with exact numbers. Zero filler and zero internal codes.",
     ),
     (
@@ -1621,6 +1626,7 @@ def run_cubit_routed(
     thinking_budget: int | None = None,
     enable_verifier: bool = True,
     enable_precedents: bool = True,
+    enable_prose_math: bool = True,
 ) -> RoutedExecutionResult:
     t0 = time.perf_counter()
     p_cfg = get_pack_config(pack)
@@ -1684,6 +1690,38 @@ def run_cubit_routed(
             "total_tokens": t_tok,
             "latency_ms": step_ms,
         })
+
+    # Entity-bound prose math pipeline (LLM-Extract -> Safe Python Compute -> Synthesis).
+    # Bypassed at $0 / 0ms when unstructured prose lacks >= 2 quantitative/date signals.
+    if (
+        enable_verifier
+        and enable_prose_math
+        and cubit_prose_math is not None
+        and cubit_prose_math.has_quantitative_prose_signals(prompt)
+    ):
+        pm_t0 = time.perf_counter()
+        pm_ext = cubit_prose_math.extract_prose_calculations(
+            text=prompt,
+            api_key=api_key,
+            model=fast_target,
+            generate_fn=generate_content_detailed,
+            allow_fallback=allow_fallback,
+            fallback_models=MODEL_FAST_FALLBACKS,
+            timeout=min(45, FAST_TIMEOUT_SECONDS),
+        )
+        if pm_ext.generation_result is not None:
+            _record_subcall("prose_math_extractor", pm_ext.generation_result, pm_t0)
+            total_usage = _merge_usage(total_usage, pm_ext.generation_result.usage)
+            any_fallback = any_fallback or pm_ext.generation_result.fallback_triggered
+        prose_checks = cubit_prose_math.evaluate_prose_calculations(pm_ext.specs)
+        if prose_checks:
+            prose_block = cubit_prose_math.format_prose_math_block(prose_checks)
+            if prose_block:
+                verified_block = f"{verified_block}\n\n{prose_block}" if verified_block else prose_block
+            verifier_cats.extend(c.category for c in prose_checks)
+            if cubit_verifier is not None:
+                base_checks = list(vrep.checks) if vrep is not None else []
+                vrep = cubit_verifier.VerificationReport(checks=base_checks + list(prose_checks))
 
     def _check_post_verifier(text_to_check: str) -> list[str]:
         if enable_verifier and cubit_verifier is not None and vrep is not None and vrep.has_findings:

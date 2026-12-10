@@ -3,8 +3,8 @@ Cubit v1.0.0-alpha Local MCP Server (Zero-Dependency Python Stdlib, JSON-RPC 2.0
 
 Exposes Cubit's deterministic verifier engine and reasoning CLI as native Model Context
 Protocol (MCP) tools for Antigravity, Claude Desktop, Cursor, or any MCP-compatible host:
-  - `cubit_verify`:        $0 deterministic pre-check across all verifier categories (inline text + optional local files)
-  - `cubit_verify_output`: $0 post-generation audit checking if a draft output preserved every verified figure
+  - `cubit_verify`:        $0 deterministic verification on structured tables (Excel .xlsx, CSV, TSV, Markdown tables)
+  - `cubit_verify_output`: $0 post-generation audit checking if a draft output preserved verified structured-table figures
   - `cubit_budget`:        $0 offline complexity score, routing prediction, and token budget estimator
   - `cubit_audit`:         Live Cubit reasoning pass (uses GEMINI_API_KEY; default tier='fast', pack='enterprise')
 
@@ -35,8 +35,9 @@ TOOLS = [
     {
         "name": "cubit_verify",
         "description": (
-            "Zero-cost ($0) deterministic Python verifier for financial/operational memos, CSV/TSV/Markdown tables, "
-            "Excel (.xlsx) and PDF (.pdf) files, dates, deadlines, ratios, duplicates, mixed currencies, negative margins, and cross-table totals."
+            "Zero-cost ($0) deterministic Python verification on structured tables (Excel .xlsx, CSV, TSV, and Markdown tables): "
+            "column sums, row products, potential duplicate line items, mixed currencies, negative margins, share percentages, "
+            "weighted averages, Simpson's Paradox, and cross-table totals."
         ),
         "inputSchema": {
             "type": "object",
@@ -57,7 +58,7 @@ TOOLS = [
         "name": "cubit_verify_output",
         "description": (
             "Zero-cost ($0) closed-loop post-generation audit: checks whether a draft response preserved every "
-            "verified figure detected in the source prompt/document."
+            "verified structured-table figure detected in the source prompt/document."
         ),
         "inputSchema": {
             "type": "object",

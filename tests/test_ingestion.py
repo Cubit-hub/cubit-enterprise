@@ -36,6 +36,7 @@ if str(APP_DIR) not in sys.path:
 import Cubit as cubit
 import cubit_ingestion as ingestion
 import cubit_mcp_server as mcp
+import cubit_prose_math as pm
 import cubit_web_app as web
 
 
@@ -376,10 +377,14 @@ class TestPdfIngestionAndEndToEnd(unittest.TestCase):
             [
                 "Today is 2026-04-15.",
                 "Our vendor MSA auto-renews on 2026-06-01 and requires 60 days' prior written notice to cancel.",
+                "Vendor,Spend",
+                "Alpha,$10000",
+                "Beta,$15000",
+                "Total,$20000",
             ]
         ])
 
-        # 1. Web App POST /api/verify over localhost HTTP
+        # 1. Web App POST /api/verify over localhost HTTP (structured tables only at $0)
         status, data = self._post_json(
             "/api/verify",
             {
@@ -395,7 +400,8 @@ class TestPdfIngestionAndEndToEnd(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         cats_web = [c["category"] for c in data["checks"]]
-        self.assertIn("CONTRACT_NOTICE_WINDOW_CHECK", cats_web)
+        self.assertIn("TABLE_SUM_MISMATCH", cats_web)
+        self.assertNotIn("CONTRACT_NOTICE_WINDOW_CHECK", cats_web)
 
         # Verify Web UI accepts .pdf, uses fast readAsDataURL, and has 15 MB body cap
         self.assertIn(".pdf", web.HTML_PAGE)
@@ -413,16 +419,18 @@ class TestPdfIngestionAndEndToEnd(unittest.TestCase):
             outside_pdf = outside_root / "secret.pdf"
             outside_pdf.write_bytes(pdf_bytes)
 
-            # CLI loader supports .pdf directly
+            # CLI loader supports .pdf directly & prose-math signal gate detects prose dates/numbers
             cli_block = cubit.load_attached_files([str(allowed_pdf)])
             self.assertIn("Attached PDF — msa_renewal.pdf:", cli_block)
             self.assertIn("2026-06-01", cli_block)
+            self.assertTrue(pm.has_quantitative_prose_signals(cli_block))
 
             # MCP cubit_verify works inside allowed root and blocks outside root
             with mock.patch.dict(os.environ, {"CUBIT_MCP_ALLOWED_ROOT": str(allowed_root)}):
                 mcp_res = mcp.dispatch_tool("cubit_verify", {"attach_files": ["msa_renewal.pdf"]})
                 self.assertNotIn("error", mcp_res)
-                self.assertIn("CONTRACT_NOTICE_WINDOW_CHECK", mcp_res["categories"])
+                self.assertIn("TABLE_SUM_MISMATCH", mcp_res["categories"])
+                self.assertNotIn("CONTRACT_NOTICE_WINDOW_CHECK", mcp_res["categories"])
 
                 mcp_blocked = mcp.dispatch_tool("cubit_verify", {"attach_files": [str(outside_pdf)]})
                 self.assertIn("error", mcp_blocked)

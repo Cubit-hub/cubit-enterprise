@@ -141,11 +141,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div>
       <h1>Cubit Pre-Check Desk <span class="pill">__VERSION__ · Local Utility</span></h1>
     </div>
-    <span class="pill">Ephemeral In-Memory Processing · $0 Verifier Core</span>
+    <span class="pill">Ephemeral In-Memory Processing · Structured Table Pre-Checks ($0)</span>
   </header>
 
   <div class="notice">
     <strong>Privacy & Scope Notice:</strong> Files uploaded here stay in local memory and are never saved to disk or used for training.
+    <strong>Structured Table Pre-Checks ($0)</strong> deterministically check Excel, CSV, TSV, and Markdown tables; entity-bound prose math checks run during the full Cubit AI report.
     Cubit provides automated arithmetic, ledger, and structural <em>decision-support pre-checks</em> only — not a statutory CPA financial audit, tax opinion, or legal advice.
   </div>
 
@@ -183,7 +184,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <option value="fast">Tier: Flash Fast (~$0.004 · ~12s)</option>
         <option value="hybrid">Tier: Specialist-First Hybrid (~$0.009 · ~20s)</option>
       </select>
-      <button id="btnVerify" class="btn btn-free">1. Instant Pre-Check ($0)</button>
+      <button id="btnVerify" class="btn btn-free">1. Instant Table Pre-Check ($0)</button>
       <button id="btnAudit" class="btn btn-ai">2. Run Full Cubit Report</button>
       <button id="btnClear" class="btn btn-sec">Clear</button>
     </div>
@@ -191,7 +192,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   </div>
 
   <div id="verifyPanel" class="panel hidden">
-    <h2 style="margin-top:0;font-size:1.15rem;">Instant Pre-Check Results ($0 · Verified Python Math)</h2>
+    <h2 style="margin-top:0;font-size:1.15rem;">Structured Table Pre-Checks ($0)</h2>
     <div id="verdictBanner" style="border-radius:10px;padding:12px 14px;margin-bottom:12px;font-weight:600;font-size:0.94rem;"></div>
     <div id="verifyList"></div>
   </div>
@@ -285,7 +286,8 @@ const FRIENDLY_LABELS = {
   PROSE_VS_TABLE_TOTAL: "Memo Total Contradicts Table Sum",
   TABLE_ROW_PRODUCT_MISMATCH: "Row Multiplication Error (Qty × Price)",
   TABLE_CORRECTED_TOTAL: "Corrected Grand Total After Row Fixes",
-  TABLE_DUPLICATE_ROW_CHECK: "Duplicate Line Item (Double-Counting)",
+  TABLE_DUPLICATE_ROW_CHECK: "Potential Duplicate Line Item (Verify)",
+  PROSE_CALC: "Entity-Bound Prose Calculation Check",
   TABLE_RECONCILED_NET_TOTAL: "True Reconciled Net Total",
   TABLE_MIXED_CURRENCY_SUM: "Mixed Currencies Added Together ($ / €)",
   TABLE_SHARE_PERCENT_MISMATCH: "Percentages Do Not Add to 100%",
@@ -354,13 +356,13 @@ function renderChecks(checks) {
     banner.style.background = "rgba(52, 211, 153, 0.12)";
     banner.style.border = "1px solid rgba(52, 211, 153, 0.4)";
     banner.style.color = "#6ee7b7";
-    banner.textContent = "No automatic math, table, date, or clause conflicts flagged. Click '2. Run Full Cubit Report' for a deeper strategic and assumption review.";
+    banner.textContent = "No structured-table discrepancies flagged ($0 check covers Excel, CSV, TSV, and Markdown tables). Click '2. Run Full Cubit Report' for entity-bound prose math and full strategic review.";
     return;
   }
   banner.style.background = "rgba(251, 191, 36, 0.12)";
   banner.style.border = "1px solid rgba(251, 191, 36, 0.45)";
   banner.style.color = "#fde68a";
-  banner.textContent = `Hold / Review Required: Cubit flagged ${checks.length} verifiable error(s) or conflict(s) below. Click '2. Run Full Cubit Report' for a plain-English executive summary and exact next steps.`;
+  banner.textContent = `Hold / Review Required: Cubit flagged ${checks.length} structured-table pre-check finding(s) below. Click '2. Run Full Cubit Report' for entity-bound prose math, executive summary, and concrete next steps.`;
   checks.forEach(c => {
     const title = FRIENDLY_LABELS[c.category] || c.category;
     const item = document.createElement("div");
@@ -405,14 +407,14 @@ async function callApi(endpoint) {
   const btnV = document.getElementById("btnVerify");
   const btnA = document.getElementById("btnAudit");
   btnV.disabled = true; btnA.disabled = true;
-  statusEl.textContent = endpoint === "/api/verify" ? "Running instant $0 deterministic checks..." : "Running full Cubit neuro-symbolic audit...";
+  statusEl.textContent = endpoint === "/api/verify" ? "Running $0 structured-table pre-checks..." : "Running full Cubit neuro-symbolic audit...";
   try {
     const res = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
     renderChecks(data.checks || []);
     if (endpoint === "/api/verify") {
-      statusEl.textContent = `Pre-check complete in ${data.elapsed_ms}ms ($0.00) — found ${(data.checks || []).length} issue(s).`;
+      statusEl.textContent = `Structured table pre-check complete in ${data.elapsed_ms}ms ($0.00) — found ${(data.checks || []).length} finding(s).`;
     } else {
       reportPanel.classList.remove("hidden");
       metaBar.replaceChildren();
@@ -451,19 +453,19 @@ document.getElementById("sampleAi").onclick = () => {
   document.getElementById("packSel").value = "builder";
   document.getElementById("modeSel").value = "audit";
   promptBox.value = "Audit this ChatGPT launch strategy memo before we invest in paid ads:\n\n\"Our flagship product sells at a selling price of $180 with unit cost of $120, giving us a healthy 50.0% gross margin. Our agency tested 19 ad variants simultaneously and Variant #14 hit p=0.042, proving it wins. We are offering 20% + 15% + 10% stacked discounts totaling 45.0% off list price. Even though traffic dropped 25% in Q1 and then rebounded 25% in Q2, we are back to even.\"";
-  statusEl.textContent = "Loaded AI-Output Audit sample. Click '1. Instant Pre-Check ($0)' to test instantly!";
+  statusEl.textContent = "Loaded AI-Output Audit prose sample. Click '2. Run Full Cubit Report' to run entity-bound prose math and strategic review.";
 };
 document.getElementById("sampleCsv").onclick = () => {
   document.getElementById("packSel").value = "enterprise";
   document.getElementById("modeSel").value = "audit";
   promptBox.value = "Pre-check this Q4 vendor invoice CSV before payment release:\n\nVendor,Qty,Unit Cost,Total Spend\nApex Cloud,20,$150.00,$3000.00\nBeacon Labs,15,$220.00,$2400.00\nGranite Sec,10,$410.00,$4100.00\nNorthwind IO,12,$180.00,$2160.00\nGranite Sec,10,$410.00,$4100.00\nTotal,67,-,$14200.00";
-  statusEl.textContent = "Loaded Vendor CSV sample (has broken sum, row-product error, and duplicate row). Click '1. Instant Pre-Check ($0)'!";
+  statusEl.textContent = "Loaded Vendor CSV sample (has broken sum, row-product error, and potential duplicate row). Click '1. Instant Table Pre-Check ($0)'!";
 };
 document.getElementById("sampleContract").onclick = () => {
   document.getElementById("packSel").value = "builder";
   document.getElementById("modeSel").value = "audit";
   promptBox.value = "Pre-check this vendor MSA and Order Form before signing:\n\nToday is 2026-04-15. Our existing MSA auto-renews on 2026-06-01 and requires 60 days' prior written notice to cancel.\nMSA Section 4: Payment terms are Net 30, breach notification within 24 hours, and 99.95% monthly uptime SLA.\nOrder Form Exhibit B: Payment terms are Net 90, breach notification within 72 hours, and 99.9% monthly uptime SLA.";
-  statusEl.textContent = "Loaded Contract Clause Conflict sample. Click '1. Instant Pre-Check ($0)'!";
+  statusEl.textContent = "Loaded Contract Clause Conflict prose sample. Click '2. Run Full Cubit Report' to run entity-bound prose math and clause conflict review.";
 };
 document.getElementById("btnDownload").onclick = () => {
   const blob = new Blob([lastReportMd], { type: "text/markdown" });
