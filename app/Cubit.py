@@ -2258,15 +2258,57 @@ def extract_xlsx_as_csv_blocks(
     )
 
 
-def load_attached_files(paths: list[str], max_bytes_per_file: int = 500_000) -> str:
+def get_cli_allowed_root() -> pathlib.Path:
+    """Returns the resolved allowlisted root directory for CLI/REPL file attachments and notes."""
+    return cubit_ingestion.get_allowed_root(default_root=PROJECT_ROOT)
+
+
+def load_note_file(
+    raw_path: str,
+    max_bytes: int = 500_000,
+    allowed_root: pathlib.Path | None = None,
+) -> str:
+    """
+    Loads a local prompt/note file after enforcing allowlisted-root path sandboxing
+    (blocking `..` traversal and dotfiles/secrets) and a pre-read file size cap.
+    """
+    eff_root = pathlib.Path(allowed_root).resolve() if allowed_root is not None else get_cli_allowed_root()
+    note_path = cubit_ingestion.validate_sandboxed_path(raw_path, allowed_root=eff_root)
+    if not note_path.exists() or not note_path.is_file():
+        raise cubit_ingestion.InvalidFileInputError(f"Note file not found: {raw_path}")
+    file_size = note_path.stat().st_size
+    if file_size > max_bytes:
+        raise cubit_ingestion.InvalidFileInputError(
+            f"Note file '{note_path.name}' exceeds size cap ({max_bytes:,} bytes)."
+        )
+    with note_path.open("rb") as fh:
+        raw_bytes = fh.read(max_bytes + 1)
+    if len(raw_bytes) > max_bytes:
+        raise cubit_ingestion.InvalidFileInputError(
+            f"Note file '{note_path.name}' exceeds size cap ({max_bytes:,} bytes)."
+        )
+    try:
+        return raw_bytes.decode("utf-8-sig").strip()
+    except UnicodeDecodeError as exc:
+        raise cubit_ingestion.InvalidFileInputError(f"Note file is not readable UTF-8 text: {note_path.name}") from exc
+
+
+def load_attached_files(
+    paths: list[str],
+    max_bytes_per_file: int = 500_000,
+    allowed_root: pathlib.Path | None = None,
+) -> str:
     """
     Backwards-compatible delegate to cubit_ingestion.load_attached_files.
+    Enforces path sandboxing against the allowlisted root and pre-read size caps.
     Loads CSV/TSV/Excel(.xlsx)/PDF(.pdf)/Markdown/TXT/JSON files for direct Cubit analysis.
     """
+    eff_root = pathlib.Path(allowed_root).resolve() if allowed_root is not None else get_cli_allowed_root()
     return cubit_ingestion.load_attached_files(
         paths,
         max_bytes_per_file=max_bytes_per_file,
         project_root=PROJECT_ROOT,
+        allowed_root=eff_root,
     )
 
 
@@ -2466,7 +2508,7 @@ def run_interactive_repl(
                 load_attached_files([arg])
                 state["attachments"].append(arg)
                 print(f"[Cubit] Attached ({len(state['attachments'])} active): {arg}")
-            except (RuntimeError, ValueError) as exc:
+            except (PermissionError, RuntimeError, ValueError) as exc:
                 print(f"[Cubit] {exc}")
             continue
 
@@ -2492,7 +2534,7 @@ def run_interactive_repl(
                 att_blk = load_attached_files(state["attachments"])
                 if att_blk:
                     eff_prompt = f"{arg}\n\n{att_blk}"
-            except (RuntimeError, ValueError) as exc:
+            except (PermissionError, RuntimeError, ValueError) as exc:
                 print(f"[Cubit] Attachment error: {exc}")
                 continue
 
@@ -2786,16 +2828,18 @@ def main() -> int:
 
         prompt_text = args.prompt
         if args.note:
-            note_path = pathlib.Path(args.note)
-            if not note_path.is_absolute() and not note_path.exists():
-                note_path = PROJECT_ROOT / note_path
-            if not note_path.exists():
-                print(f"Error: Note file not found: {note_path}", file=sys.stderr)
+            try:
+                prompt_text = load_note_file(args.note)
+            except (PermissionError, ValueError, RuntimeError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
                 return 1
-            prompt_text = note_path.read_text(encoding="utf-8").strip()
 
         if args.attach:
-            att_block = load_attached_files(args.attach)
+            try:
+                att_block = load_attached_files(args.attach)
+            except (PermissionError, ValueError, RuntimeError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
             if prompt_text:
                 prompt_text = f"{prompt_text}\n\n{att_block}"
             else:

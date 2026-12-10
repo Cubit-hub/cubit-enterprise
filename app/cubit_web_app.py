@@ -14,11 +14,13 @@ Usage:
 
 import argparse
 import base64
+import binascii
 import html
 import json
 import pathlib
 import sys
 import threading
+import urllib.parse
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +37,9 @@ from cubit_output import parse_cubit_response
 WEB_APP_VERSION = cubit.CUBIT_VERSION
 
 MAX_BODY_BYTES = 15 * 1024 * 1024  # 15 MB request cap (accommodates base64-encoded PDFs & workbooks)
+MAX_UPLOAD_FILES = 10
+MAX_COMBINED_PROMPT_CHARS = 750_000
+ALLOWED_WEB_TIERS = ("fast", "hybrid")
 AUDIT_RATE_LIMIT_PER_MIN = 20
 _RATE_LOCK = threading.Lock()
 _AUDIT_RATE_BUCKETS: dict[str, list[float]] = {}
@@ -484,7 +489,13 @@ def build_combined_prompt_from_payload(payload: dict) -> str:
     """Converts JSON request payload (inline prompt + uploaded in-memory files) into a clean Cubit prompt."""
     prompt_text = str(payload.get("prompt") or "").strip()
     files = payload.get("files") or []
+    if not isinstance(files, list):
+        raise ValueError("'files' must be a list of uploaded file objects.")
+    if len(files) > MAX_UPLOAD_FILES:
+        raise ValueError(f"Too many uploaded files ({len(files)} > max {MAX_UPLOAD_FILES}).")
+
     file_blocks: list[str] = []
+    total_chars = len(prompt_text)
 
     for f_obj in files:
         if not isinstance(f_obj, dict):
@@ -496,26 +507,47 @@ def build_combined_prompt_from_payload(payload: dict) -> str:
         if not raw_content:
             continue
         if ext in (".xlsx", ".pdf") or enc == "base64":
-            raw_bytes = base64.b64decode(raw_content)
+            try:
+                raw_bytes = base64.b64decode(raw_content, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError(f"Invalid base64 upload content for '{fname}': {exc}") from exc
             if ext == ".xlsx":
-                file_blocks.append(ingestion.extract_xlsx_as_csv_blocks(raw_bytes, filename=fname))
+                if len(raw_bytes) > ingestion.DEFAULT_XLSX_MAX_BYTES:
+                    raise ValueError(
+                        f"Excel file '{fname}' exceeds size cap ({ingestion.DEFAULT_XLSX_MAX_BYTES:,} bytes)."
+                    )
+                blk = ingestion.extract_xlsx_as_csv_blocks(raw_bytes, filename=fname)
             elif ext == ".pdf":
-                file_blocks.append(ingestion.extract_pdf_text_blocks(raw_bytes, filename=fname))
+                blk = ingestion.extract_pdf_text_blocks(raw_bytes, filename=fname)
             else:
                 txt = raw_bytes.decode("utf-8-sig", errors="replace").strip()
-                file_blocks.append(f"Attached File — {fname}:\n{txt}")
+                blk = f"Attached File — {fname}:\n{txt}"
         elif ext in (".csv", ".tsv"):
             lang = "tsv" if ext == ".tsv" else "csv"
-            file_blocks.append(f"Attached File — {fname}:\n```{lang}\n{raw_content.strip()}\n```")
+            blk = f"Attached File — {fname}:\n```{lang}\n{raw_content.strip()}\n```"
         else:
-            file_blocks.append(f"Attached File — {fname}:\n{raw_content.strip()}")
+            blk = f"Attached File — {fname}:\n{raw_content.strip()}"
+
+        total_chars += len(blk)
+        if total_chars > MAX_COMBINED_PROMPT_CHARS:
+            raise ValueError(
+                f"Combined prompt and extracted uploads exceed safety cap ({MAX_COMBINED_PROMPT_CHARS:,} characters)."
+            )
+        file_blocks.append(blk)
 
     att_text = "\n\n".join(file_blocks)
     if prompt_text and att_text:
-        return f"{prompt_text}\n\n{att_text}"
-    if att_text:
-        return f"Pre-check the attached file(s) for arithmetic errors, structural risks, and concrete next steps.\n\n{att_text}"
-    return prompt_text
+        combined = f"{prompt_text}\n\n{att_text}"
+    elif att_text:
+        combined = f"Pre-check the attached file(s) for arithmetic errors, structural risks, and concrete next steps.\n\n{att_text}"
+    else:
+        combined = prompt_text
+
+    if len(combined) > MAX_COMBINED_PROMPT_CHARS:
+        raise ValueError(
+            f"Combined prompt and extracted uploads exceed safety cap ({MAX_COMBINED_PROMPT_CHARS:,} characters)."
+        )
+    return combined
 
 
 def _estimate_result_cost(res) -> float:
@@ -540,8 +572,10 @@ def handle_audit_payload(payload: dict, api_key: str | None = None) -> dict:
         raise ValueError("Provide a prompt or upload at least one file.")
     pack = str(payload.get("pack") or "enterprise")
     tier = str(payload.get("tier") or "fast").lower().strip()
-    if tier not in ("fast", "hybrid", "specialist", "frontier"):
-        tier = "fast"
+    if tier not in ALLOWED_WEB_TIERS:
+        raise ValueError(
+            f"Unsupported web tier '{tier}'. Allowed web tiers: {', '.join(ALLOWED_WEB_TIERS)}."
+        )
     req_mode = str(payload.get("mode") or "auto").lower().strip()
     eff_key = api_key if api_key is not None else cubit.get_api_key()
     mode = req_mode if req_mode in cubit.VALID_MODES else (cubit.heuristic_route(combined) or cubit.classify_with_model(eff_key, combined))
@@ -673,27 +707,78 @@ class CubitWebHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
+    def _allowed_local_hosts(self) -> set[str]:
+        hosts = {"127.0.0.1", "localhost", "::1"}
+        try:
+            bind_host = str(self.server.server_address[0] or "").strip().lower()
+            if bind_host and bind_host not in ("0.0.0.0", "::"):
+                hosts.add(bind_host)
+        except Exception:
+            pass
+        return hosts
+
+    def _validate_post_csrf(self) -> tuple[int, str] | None:
+        """
+        Blocks cross-origin CSRF attacks (including CORS simple requests using Content-Type: text/plain)
+        and DNS-rebinding requests against the localhost Pre-Check Desk.
+        """
+        content_type = str(self.headers.get("Content-Type") or "")
+        media_type = content_type.split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            return (HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json.")
+
+        allowed_hosts = self._allowed_local_hosts()
+        host_hdr = str(self.headers.get("Host") or "").strip()
+        if host_hdr:
+            parsed_host = urllib.parse.urlparse(f"http://{host_hdr}")
+            req_hostname = (parsed_host.hostname or "").lower()
+            if req_hostname not in allowed_hosts:
+                return (HTTPStatus.FORBIDDEN, "Forbidden: invalid Host header.")
+
+        sec_fetch_site = str(self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
+            return (HTTPStatus.FORBIDDEN, "Forbidden: cross-site request blocked.")
+
+        origin_hdr = str(self.headers.get("Origin") or "").strip()
+        if origin_hdr:
+            parsed_origin = urllib.parse.urlparse(origin_hdr)
+            orig_scheme = (parsed_origin.scheme or "").lower()
+            orig_hostname = (parsed_origin.hostname or "").lower()
+            if orig_scheme not in ("http", "https") or orig_hostname not in allowed_hosts:
+                return (HTTPStatus.FORBIDDEN, "Forbidden: cross-origin request blocked.")
+            if host_hdr and parsed_origin.netloc.lower() != host_hdr.lower():
+                return (HTTPStatus.FORBIDDEN, "Forbidden: Origin does not match Host.")
+
+        return None
+
     def do_POST(self) -> None:
         try:
-            payload = self._read_json_body()
-            combined = build_combined_prompt_from_payload(payload)
-            if not combined:
-                self._send_json({"error": "Provide a prompt or upload at least one file."}, status=HTTPStatus.BAD_REQUEST)
+            if self.path not in ("/api/verify", "/api/audit"):
+                self._send_json({"error": "Unknown API endpoint"}, status=HTTPStatus.NOT_FOUND)
                 return
 
-            if self.path == "/api/verify":
-                self._send_json(handle_verify_payload(payload))
+            csrf_err = self._validate_post_csrf()
+            if csrf_err is not None:
+                status_code, err_msg = csrf_err
+                self._send_json({"error": err_msg}, status=status_code)
                 return
 
             if self.path == "/api/audit":
                 client_ip = (self.client_address[0] if self.client_address else "local")
                 if not check_audit_rate_limit(client_ip):
-                    self._send_json({"error": "Rate limit exceeded on /api/audit (max 20 requests/minute)."}, status=HTTPStatus.TOO_MANY_REQUESTS)
+                    self._send_json(
+                        {"error": "Rate limit exceeded on /api/audit (max 20 requests/minute)."},
+                        status=HTTPStatus.TOO_MANY_REQUESTS,
+                    )
                     return
-                self._send_json(handle_audit_payload(payload))
+
+            payload = self._read_json_body()
+
+            if self.path == "/api/verify":
+                self._send_json(handle_verify_payload(payload))
                 return
 
-            self._send_json({"error": "Unknown API endpoint"}, status=HTTPStatus.NOT_FOUND)
+            self._send_json(handle_audit_payload(payload))
         except (ValueError, json.JSONDecodeError) as exc:
             self._send_json({"error": f"{type(exc).__name__}: {exc}"}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:

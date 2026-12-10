@@ -4,7 +4,9 @@ Offline integration & security tests for app/cubit_web_app.py and app/cubit_mcp_
 Zero live API calls, zero external dependencies (Python stdlib unittest only).
 """
 
+import base64
 import http.client
+import io
 import json
 import os
 import pathlib
@@ -12,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import zipfile
 from unittest import mock
 
 TESTS_DIR = pathlib.Path(__file__).resolve().parent
@@ -20,6 +23,7 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 import Cubit as cubit
+import cubit_ingestion as ingestion
 import cubit_mcp_server as mcp
 import cubit_web_app as web
 
@@ -49,17 +53,20 @@ class TestCubitWebAppIntegrationAndSecurity(unittest.TestCase):
         finally:
             conn.close()
 
-    def _post_raw(self, path: str, raw_body: bytes) -> tuple[int, dict]:
+    def _post_raw(self, path: str, raw_body: bytes, extra_headers: dict[str, str] | None = None) -> tuple[int, dict]:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
+            headers = {
+                "Content-Type": "application/json",
+                "Content-Length": str(len(raw_body)),
+            }
+            if extra_headers:
+                headers.update(extra_headers)
             conn.request(
                 "POST",
                 path,
                 body=raw_body,
-                headers={
-                    "Content-Type": "application/json",
-                    "Content-Length": str(len(raw_body)),
-                },
+                headers=headers,
             )
             resp = conn.getresponse()
             body = resp.read().decode("utf-8")
@@ -67,8 +74,8 @@ class TestCubitWebAppIntegrationAndSecurity(unittest.TestCase):
         finally:
             conn.close()
 
-    def _post_json(self, path: str, payload: object) -> tuple[int, dict]:
-        return self._post_raw(path, json.dumps(payload).encode("utf-8"))
+    def _post_json(self, path: str, payload: object, extra_headers: dict[str, str] | None = None) -> tuple[int, dict]:
+        return self._post_raw(path, json.dumps(payload).encode("utf-8"), extra_headers=extra_headers)
 
     def test_get_health_and_security_headers(self) -> None:
         status, headers, body = self._get("/api/health")
@@ -251,6 +258,124 @@ class TestCubitWebAppIntegrationAndSecurity(unittest.TestCase):
         md_src = _extract_js_block("function renderSimpleMarkdown(md)", "function renderChecks")
         self.assertIn("escHtml(", md_src)
 
+    def test_csrf_blocks_cross_origin_text_plain_and_mismatched_origin_and_host(self) -> None:
+        payload_bytes = json.dumps({"prompt": "Burn API budget", "tier": "fast"}).encode("utf-8")
+        with (
+            mock.patch.object(cubit, "get_api_key", return_value="mock-key") as m_key,
+            mock.patch.object(cubit, "run_cubit_routed") as m_run,
+        ):
+            # 1. Cross-origin CORS simple request (Content-Type: text/plain) -> 415
+            st_tp, data_tp = self._post_raw(
+                "/api/audit",
+                payload_bytes,
+                extra_headers={"Content-Type": "text/plain", "Origin": "https://evil.example"},
+            )
+            self.assertEqual(st_tp, 415)
+            self.assertIn("application/json", data_tp["error"])
+
+            # 2. Cross-origin Origin header with application/json -> 403
+            st_orig, data_orig = self._post_raw(
+                "/api/audit",
+                payload_bytes,
+                extra_headers={"Origin": "https://evil.example"},
+            )
+            self.assertEqual(st_orig, 403)
+            self.assertIn("cross-origin", data_orig["error"].lower())
+
+            # 3. Cross-site Sec-Fetch-Site header -> 403
+            st_sfs, data_sfs = self._post_raw(
+                "/api/audit",
+                payload_bytes,
+                extra_headers={"Sec-Fetch-Site": "cross-site"},
+            )
+            self.assertEqual(st_sfs, 403)
+            self.assertIn("cross-site", data_sfs["error"].lower())
+
+            # 4. DNS-rebinding Host header -> 403
+            st_host, data_host = self._post_raw(
+                "/api/audit",
+                payload_bytes,
+                extra_headers={"Host": "evil.example:8765"},
+            )
+            self.assertEqual(st_host, 403)
+            self.assertIn("host", data_host["error"].lower())
+
+            m_key.assert_not_called()
+            m_run.assert_not_called()
+
+        # 5. Legitimate same-origin localhost request succeeds
+        st_ok, data_ok = self._post_json(
+            "/api/verify",
+            {"prompt": "Vendor,Spend\nA,$100\nB,$200\nTotal,$250"},
+            extra_headers={"Origin": f"http://127.0.0.1:{self.port}", "Sec-Fetch-Site": "same-origin"},
+        )
+        self.assertEqual(st_ok, 200)
+        self.assertGreaterEqual(data_ok["check_count"], 1)
+
+    def test_web_audit_blocks_hidden_frontier_tier(self) -> None:
+        with (
+            mock.patch.object(cubit, "get_api_key", return_value="mock-key") as m_key,
+            mock.patch.object(cubit, "run_cubit_routed") as m_run,
+        ):
+            for bad_tier in ("frontier", "specialist"):
+                with self.subTest(tier=bad_tier):
+                    st, data = self._post_json(
+                        "/api/audit",
+                        {"prompt": "Audit this memo.", "mode": "audit", "tier": bad_tier},
+                    )
+                    self.assertEqual(st, 400)
+                    self.assertIn("unsupported web tier", data["error"].lower())
+            m_key.assert_not_called()
+            m_run.assert_not_called()
+
+    def test_web_single_parse_route_and_ratelimit_order_and_400_on_bad_xlsx(self) -> None:
+        sample_b64 = base64.b64encode(web.build_sample_xlsx_bytes()).decode("ascii")
+        payload = {
+            "prompt": "Check Excel",
+            "files": [{"name": "sample.xlsx", "encoding": "base64", "content": sample_b64}],
+        }
+
+        # 1. Valid /api/verify parses the .xlsx file ONCE (not twice)
+        with mock.patch.object(
+            ingestion,
+            "extract_xlsx_as_csv_blocks",
+            wraps=ingestion.extract_xlsx_as_csv_blocks,
+        ) as m_xlsx:
+            st_ok, data_ok = self._post_json("/api/verify", payload)
+        self.assertEqual(st_ok, 200)
+        self.assertEqual(m_xlsx.call_count, 1)
+        self.assertGreaterEqual(data_ok["check_count"], 1)
+
+        # 2. Rate-limited /api/audit returns 429 BEFORE parsing uploads
+        with (
+            mock.patch.object(web, "check_audit_rate_limit", return_value=False),
+            mock.patch.object(web, "build_combined_prompt_from_payload") as m_build,
+        ):
+            st_rl, _ = self._post_json("/api/audit", payload)
+        self.assertEqual(st_rl, 429)
+        m_build.assert_not_called()
+
+        # 3. Unknown POST route returns 404 BEFORE parsing uploads
+        with mock.patch.object(web, "build_combined_prompt_from_payload") as m_build:
+            st_nf, _ = self._post_json("/api/does-not-exist", payload)
+        self.assertEqual(st_nf, 404)
+        m_build.assert_not_called()
+
+        # 4. Corrupt .xlsx returns HTTP 400 (never HTTP 500)
+        corrupt_b64 = base64.b64encode(b"not-a-valid-zip-workbook").decode("ascii")
+        st_bad, data_bad = self._post_json(
+            "/api/verify",
+            {"prompt": "Check bad xlsx", "files": [{"name": "bad.xlsx", "encoding": "base64", "content": corrupt_b64}]},
+        )
+        self.assertEqual(st_bad, 400)
+        self.assertIn("invalid .xlsx", data_bad["error"].lower())
+
+        # 5. Too many files returns HTTP 400
+        too_many_files = [{"name": f"f{i}.txt", "encoding": "utf8", "content": "hi"} for i in range(web.MAX_UPLOAD_FILES + 1)]
+        st_many, data_many = self._post_json("/api/verify", {"prompt": "hi", "files": too_many_files})
+        self.assertEqual(st_many, 400)
+        self.assertIn("too many uploaded files", data_many["error"].lower())
+
 
 class TestCubitMcpServerSandboxing(unittest.TestCase):
     def setUp(self) -> None:
@@ -366,6 +491,32 @@ class TestCubitMcpServerSandboxing(unittest.TestCase):
             self.assertEqual(mcp._get_allowed_root(), cubit.PROJECT_ROOT.resolve())
             res = mcp.dispatch_tool("cubit_verify", {"attach_files": [str(self.outside_file)]})
             self.assertIn("error", res)
+
+    def test_mcp_hides_server_root_path_handles_bad_xlsx_and_caps_stdio_frames(self) -> None:
+        # 1. Access-denied message must NOT disclose the server's full allowed_root filesystem path
+        with mock.patch.dict(os.environ, {"CUBIT_MCP_ALLOWED_ROOT": str(self.allowed_root)}):
+            res_out = mcp.dispatch_tool("cubit_verify", {"attach_files": [str(self.outside_file)]})
+        self.assertIn("error", res_out)
+        self.assertNotIn(str(self.allowed_root), res_out["error"])
+
+        # 2. Corrupt / XXE .xlsx returns clean tool error (isError=True) rather than uncaught RuntimeError
+        bad_xlsx = self.allowed_root / "corrupt.xlsx"
+        bad_xlsx.write_bytes(b"not-a-zip")
+        with mock.patch.dict(os.environ, {"CUBIT_MCP_ALLOWED_ROOT": str(self.allowed_root)}):
+            res_bad = mcp.dispatch_tool("cubit_verify", {"attach_files": ["corrupt.xlsx"]})
+            self.assertIn("error", res_bad)
+            self.assertIn("invalid .xlsx", res_bad["error"].lower())
+
+        # 3. Content-Length framing rejects <= 0 and oversized lengths cleanly
+        for bad_hdr in ("Content-Length: 0\r\n\r\n", "Content-Length: -10\r\n\r\n", f"Content-Length: {mcp.MAX_STDIO_FRAME_BYTES + 1}\r\n\r\n"):
+            with self.subTest(bad_hdr=bad_hdr.strip()):
+                with self.assertRaises(ValueError):
+                    mcp._read_next_message(io.StringIO(bad_hdr))
+
+        valid_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        framed = f"Content-Length: {len(valid_body)}\r\n\r\n{valid_body}"
+        parsed = mcp._read_next_message(io.StringIO(framed))
+        self.assertEqual(parsed, {"jsonrpc": "2.0", "id": 1, "method": "ping"})
 
 
 if __name__ == "__main__":

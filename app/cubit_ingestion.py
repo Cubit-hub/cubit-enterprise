@@ -9,10 +9,12 @@ uncached-formula warnings, and clean encrypted/scanned PDF handling.
 import csv
 import datetime
 import io
+import os
 import pathlib
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 try:
     from cubit_output import OUTPUT_VERSION as INGESTION_VERSION
@@ -22,13 +24,115 @@ except ImportError:
 DEFAULT_MAX_ROWS_PER_SHEET = 2000
 MAX_ZIP_ENTRIES = 200
 MAX_UNCOMPRESSED_TOTAL = 20 * 1024 * 1024  # 20 MB uncompressed archive cap
-MAX_XML_MEMBER_BYTES = 10 * 1024 * 1024    # 10 MB per XML member
+MAX_XML_MEMBER_BYTES = 10 * 1024 * 1024    # 10 MB per archive member
 MAX_SHEETS = 20
 
 DEFAULT_XLSX_MAX_BYTES = 10 * 1024 * 1024  # 10 MB raw .xlsx cap
 DEFAULT_PDF_MAX_BYTES = 10 * 1024 * 1024   # 10 MB raw .pdf cap
 DEFAULT_PDF_MAX_PAGES = 50
+DEFAULT_PDF_MAX_CHARS = 500_000            # 500k extracted character cap (prevents FlateDecode text bombs)
 MIN_PDF_SELECTABLE_CHARS = 5
+
+
+class InvalidFileInputError(ValueError, RuntimeError):
+    """
+    Raised when a user-supplied file (.xlsx, .pdf, CSV/text) is malformed, unsafe
+    (XXE/ZIP-bomb), or exceeds size/resource caps.
+
+    Inherits from both ValueError (so HTTP/MCP boundaries map it cleanly to HTTP 400 /
+    client error) and RuntimeError (preserving backwards compatibility with callers).
+    """
+
+
+def get_allowed_root(
+    default_root: pathlib.Path | None = None,
+    env_var: str = "CUBIT_ALLOWED_ROOT",
+) -> pathlib.Path:
+    """Returns the resolved allowlisted root directory for local file attachments."""
+    env_val = os.environ.get(env_var, "").strip()
+    if env_val:
+        return pathlib.Path(env_val).resolve()
+    if env_var != "CUBIT_ALLOWED_ROOT":
+        fallback_val = os.environ.get("CUBIT_ALLOWED_ROOT", "").strip()
+        if fallback_val:
+            return pathlib.Path(fallback_val).resolve()
+    if default_root is not None:
+        return pathlib.Path(default_root).resolve()
+    return pathlib.Path.cwd().resolve()
+
+
+def validate_sandboxed_path(raw_path: str, allowed_root: pathlib.Path) -> pathlib.Path:
+    """
+    Resolves and validates a local file path against `allowed_root` using `Path.is_relative_to`.
+    Rejects NUL bytes, path traversal (`..`), paths outside `allowed_root`, and any dotfile /
+    hidden directory segment (e.g., `.env`, `.gemini_key`, `.git/`).
+    """
+    p_str = str(raw_path or "").strip().strip('"').strip("'")
+    if not p_str:
+        raise ValueError("File path cannot be empty.")
+    if "\x00" in p_str:
+        raise PermissionError(f"Access denied: invalid path containing NUL byte ('{p_str}').")
+
+    root = pathlib.Path(allowed_root).resolve()
+    p = pathlib.Path(p_str)
+    resolved = p.resolve() if p.is_absolute() else (root / p).resolve()
+
+    if not resolved.is_relative_to(root):
+        raise PermissionError(
+            f"Access denied: attached file '{p_str}' is outside allowed root."
+        )
+
+    if ".." in p.parts:
+        raise PermissionError(
+            f"Access denied: path traversal ('..') is blocked ('{p_str}')."
+        )
+
+    rel = resolved.relative_to(root)
+    if not rel.parts:
+        raise PermissionError(
+            f"Access denied: attached path '{p_str}' must point to a file inside the allowed root."
+        )
+
+    raw_hidden = [part for part in p.parts if part not in (".", "..") and part.startswith(".")]
+    if any(part.startswith(".") for part in rel.parts) or raw_hidden:
+        raise PermissionError(
+            f"Access denied: hidden or dotfile paths are blocked ('{p_str}')."
+        )
+
+    return resolved
+
+
+def _contains_unsafe_dtd_or_entity(data: bytes) -> bool:
+    """
+    Encoding-aware DTD/ENTITY detector blocking ASCII, UTF-8, UTF-16LE/BE, and UTF-32LE/BE
+    XXE/Billion-Laughs payloads (with or without BOM).
+    """
+    if not data:
+        return False
+    low = data.lower()
+    if b"<!doctype" in low or b"<!entity" in low:
+        return True
+    if b"\x00" in data:
+        # Stripping NUL bytes collapses UTF-16LE/BE and UTF-32LE/BE ASCII markup tokens cleanly
+        compact = data.replace(b"\x00", b"").lower()
+        if b"<!doctype" in compact or b"<!entity" in compact:
+            return True
+    # Explicit BOM-guided UTF-16/UTF-32 fallback decode for defense-in-depth
+    for bom, enc in (
+        (b"\xff\xfe\x00\x00", "utf-32"),
+        (b"\x00\x00\xfe\xff", "utf-32"),
+        (b"\xff\xfe", "utf-16"),
+        (b"\xfe\xff", "utf-16"),
+    ):
+        if data.startswith(bom):
+            try:
+                decoded = data.decode(enc, errors="ignore").lower()
+                if "<!doctype" in decoded or "<!entity" in decoded:
+                    return True
+            except UnicodeError:
+                pass
+            break
+    return False
 
 _CURRENCY_SYMBOLS = ("$", "€", "£", "¥")
 _LOCALE_CURRENCY_RE = re.compile(r"\[\$([$€£¥])(?:-[0-9A-Fa-f]+)?\]")
@@ -54,23 +158,30 @@ def _xlsx_col_ref_to_idx(ref: str) -> int:
 def _safe_parse_xml_bytes(xml_bytes: bytes, label: str = "xml", max_bytes: int = MAX_XML_MEMBER_BYTES):
     """Safely parses XML bytes after blocking oversized payloads and DTD/ENTITY (XXE/Billion-Laughs) constructs."""
     if len(xml_bytes) > max_bytes:
-        raise RuntimeError(f"XML payload '{label}' exceeds safety size cap ({max_bytes:,} bytes).")
-    head_low = xml_bytes[:4096].lower()
-    if b"<!doctype" in head_low or b"<!entity" in head_low or b"<!entity" in xml_bytes.lower():
-        raise RuntimeError(f"Blocked unsafe DTD/ENTITY declaration inside '{label}'.")
+        raise InvalidFileInputError(f"XML payload '{label}' exceeds safety size cap ({max_bytes:,} bytes).")
+    if _contains_unsafe_dtd_or_entity(xml_bytes):
+        raise InvalidFileInputError(f"Blocked unsafe DTD/ENTITY declaration inside '{label}'.")
     return ET.fromstring(xml_bytes)
 
 
 def _preflight_xlsx_archive(raw_bytes: bytes, filename: str) -> dict:
     """
-    Runs ZIP-bomb and DTD/ENTITY (XXE) byte-level security checks BEFORE passing bytes to openpyxl.
+    Runs ZIP-bomb and encoding-aware DTD/ENTITY (XXE) checks across EVERY archive member
+    (regardless of file extension, defeating `.rels` target indirection like `.dat` and UTF-16 XML)
+    BEFORE passing bytes to openpyxl.
     In the same single pass over worksheet XML bytes, detects formula cells that lack cached <v> values
     so openpyxl never has to read large sheets twice.
     """
+    if not raw_bytes:
+        raise InvalidFileInputError(f"Invalid .xlsx workbook (empty file): {filename}")
+    if len(raw_bytes) > DEFAULT_XLSX_MAX_BYTES:
+        raise InvalidFileInputError(
+            f"Excel file exceeds size cap ({DEFAULT_XLSX_MAX_BYTES:,} bytes): {filename}"
+        )
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
-    except zipfile.BadZipFile as exc:
-        raise RuntimeError(f"Invalid .xlsx workbook: {filename}") from exc
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, ValueError) as exc:
+        raise InvalidFileInputError(f"Invalid .xlsx workbook: {filename}") from exc
 
     uncached_formula_count = 0
     worksheet_count = 0
@@ -78,50 +189,58 @@ def _preflight_xlsx_archive(raw_bytes: bytes, filename: str) -> dict:
     with zf:
         infos = zf.infolist()
         if len(infos) > MAX_ZIP_ENTRIES:
-            raise RuntimeError(
+            raise InvalidFileInputError(
                 f"Blocked suspicious .xlsx archive ({len(infos)} entries > {MAX_ZIP_ENTRIES}): {filename}"
             )
 
         declared_uncompressed = sum(max(0, int(getattr(i, "file_size", 0) or 0)) for i in infos)
         if declared_uncompressed > MAX_UNCOMPRESSED_TOTAL:
-            raise RuntimeError(
+            raise InvalidFileInputError(
                 f"Blocked oversized/ZIP-bomb .xlsx archive ({declared_uncompressed:,} uncompressed bytes > {MAX_UNCOMPRESSED_TOTAL:,}): {filename}"
             )
 
         actual_total_read = 0
         for info in infos:
+            if info.is_dir():
+                continue
             name = info.filename
             low_name = name.lower()
-            is_xml_member = low_name.endswith(".xml") or low_name.endswith(".rels")
-            if not is_xml_member:
-                continue
 
             if low_name.startswith("xl/worksheets/") and low_name.endswith(".xml"):
                 worksheet_count += 1
 
-            with zf.open(info, "r") as member_stream:
-                chunks: list[bytes] = []
-                member_read = 0
-                while True:
-                    chunk = member_stream.read(65536)
-                    if not chunk:
-                        break
-                    member_read += len(chunk)
-                    actual_total_read += len(chunk)
-                    if member_read > MAX_XML_MEMBER_BYTES:
-                        raise RuntimeError(
-                            f"XML payload '{filename}:{name}' exceeds safety size cap ({MAX_XML_MEMBER_BYTES:,} bytes)."
-                        )
-                    if actual_total_read > MAX_UNCOMPRESSED_TOTAL:
-                        raise RuntimeError(
-                            f"Blocked oversized/ZIP-bomb .xlsx archive ({actual_total_read:,} uncompressed bytes > {MAX_UNCOMPRESSED_TOTAL:,}): {filename}"
-                        )
-                    chunks.append(chunk)
-                member_bytes = b"".join(chunks)
+            try:
+                with zf.open(info, "r") as member_stream:
+                    chunks: list[bytes] = []
+                    member_read = 0
+                    while True:
+                        chunk = member_stream.read(65536)
+                        if not chunk:
+                            break
+                        member_read += len(chunk)
+                        actual_total_read += len(chunk)
+                        if member_read > MAX_XML_MEMBER_BYTES:
+                            raise InvalidFileInputError(
+                                f"Archive member '{filename}:{name}' exceeds safety size cap ({MAX_XML_MEMBER_BYTES:,} bytes)."
+                            )
+                        if actual_total_read > MAX_UNCOMPRESSED_TOTAL:
+                            raise InvalidFileInputError(
+                                f"Blocked oversized/ZIP-bomb .xlsx archive ({actual_total_read:,} uncompressed bytes > {MAX_UNCOMPRESSED_TOTAL:,}): {filename}"
+                            )
+                        chunks.append(chunk)
+                    member_bytes = b"".join(chunks)
+            except InvalidFileInputError:
+                raise
+            except (zipfile.BadZipFile, zlib.error, RuntimeError, ValueError, EOFError) as exc:
+                raise InvalidFileInputError(
+                    f"Corrupt or unreadable member '{name}' inside .xlsx workbook '{filename}': {exc}"
+                ) from exc
 
-            low_bytes = member_bytes.lower()
-            if b"<!doctype" in low_bytes or b"<!entity" in low_bytes:
-                raise RuntimeError(f"Blocked unsafe DTD/ENTITY declaration inside '{filename}:{name}'.")
+            # Scan EVERY archive member (not just .xml/.rels) so .rels targets like .dat cannot bypass XXE checks
+            if _contains_unsafe_dtd_or_entity(member_bytes):
+                raise InvalidFileInputError(
+                    f"Blocked unsafe DTD/ENTITY declaration inside '{filename}:{name}'."
+                )
 
             if low_name.startswith("xl/worksheets/") and low_name.endswith(".xml") and b"<f" in member_bytes:
                 for cell_m in _CELL_XML_RE.finditer(member_bytes):
@@ -130,7 +249,7 @@ def _preflight_xlsx_archive(raw_bytes: bytes, filename: str) -> dict:
                         uncached_formula_count += 1
 
     if worksheet_count == 0:
-        raise RuntimeError(f"No worksheets found inside .xlsx workbook: {filename}")
+        raise InvalidFileInputError(f"No worksheets found inside .xlsx workbook: {filename}")
 
     return {
         "worksheet_count": worksheet_count,
@@ -305,7 +424,7 @@ def extract_xlsx_as_csv_blocks(
     try:
         wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True, read_only=True)
     except Exception as exc:
-        raise RuntimeError(f"Invalid .xlsx workbook: {filename} ({exc})") from exc
+        raise InvalidFileInputError(f"Invalid .xlsx workbook: {filename} ({exc})") from exc
 
     blocks: list[str] = []
     sheet_cap_warning = ""
@@ -373,7 +492,7 @@ def extract_xlsx_as_csv_blocks(
                 f"[WARNING: Workbook '{filename}' contains formula cell(s) without cached values. "
                 f"Open and re-save/recalculate the workbook in Excel so calculated totals are visible.]"
             )
-        raise RuntimeError(f"Workbook '{filename}' contains only empty sheets.")
+        raise InvalidFileInputError(f"Workbook '{filename}' contains only empty sheets.")
 
     if sheet_cap_warning:
         blocks.append(sheet_cap_warning)
@@ -411,11 +530,13 @@ def extract_pdf_text_blocks(
     filename: str = "document.pdf",
     max_bytes: int = DEFAULT_PDF_MAX_BYTES,
     max_pages: int = DEFAULT_PDF_MAX_PAGES,
+    max_chars: int = DEFAULT_PDF_MAX_CHARS,
 ) -> str:
     """
     Pure-Python PDF (.pdf) text extractor using pypdf.
-    Enforces file-size and page caps, handles encrypted/corrupt PDFs cleanly via ValueError,
-    formats selectable text page-by-page, and emits a visible warning for scanned/image-only PDFs.
+    Enforces file-size, page, and extracted-character caps, handles encrypted/corrupt PDFs
+    cleanly via InvalidFileInputError (a ValueError subclass), formats selectable text
+    page-by-page, and emits a visible warning for scanned/image-only PDFs.
     """
     try:
         import pypdf
@@ -426,46 +547,64 @@ def extract_pdf_text_blocks(
         ) from exc
 
     if len(raw_bytes) > max_bytes:
-        raise ValueError(f"PDF file '{filename}' exceeds size cap ({max_bytes:,} bytes).")
+        raise InvalidFileInputError(f"PDF file '{filename}' exceeds size cap ({max_bytes:,} bytes).")
     if not raw_bytes:
-        raise ValueError(f"PDF file '{filename}' is empty.")
+        raise InvalidFileInputError(f"PDF file '{filename}' is empty.")
+    if max_chars < 1:
+        raise ValueError("max_chars must be >= 1.")
 
     try:
         reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
     except (pypdf_errors.PdfReadError, pypdf_errors.FileNotDecryptedError, pypdf_errors.DependencyError, ValueError) as exc:
-        raise ValueError(f"Invalid or unreadable PDF file '{filename}': {exc}") from exc
+        raise InvalidFileInputError(f"Invalid or unreadable PDF file '{filename}': {exc}") from exc
     except Exception as exc:
-        raise ValueError(f"Failed to parse PDF file '{filename}': {exc}") from exc
+        raise InvalidFileInputError(f"Failed to parse PDF file '{filename}': {exc}") from exc
 
     if reader.is_encrypted:
-        raise ValueError(
+        raise InvalidFileInputError(
             f"PDF file '{filename}' is encrypted or password-protected. "
             f"Remove the password protection and upload an unlocked copy."
         )
 
     try:
         total_pages = len(reader.pages)
-    except (pypdf_errors.FileNotDecryptedError, pypdf_errors.DependencyError, pypdf_errors.PdfReadError) as exc:
-        raise ValueError(
+    except (pypdf_errors.FileNotDecryptedError, pypdf_errors.DependencyError, pypdf_errors.PdfReadError, ValueError, KeyError, TypeError) as exc:
+        raise InvalidFileInputError(
             f"PDF file '{filename}' is encrypted or unreadable: {exc}"
         ) from exc
 
     pages_to_read = min(total_pages, max_pages)
     page_blocks: list[str] = []
     non_ws_chars = 0
+    extracted_chars = 0
+    truncated_chars = False
 
     for idx in range(pages_to_read):
         try:
             raw_text = reader.pages[idx].extract_text() or ""
         except (pypdf_errors.FileNotDecryptedError, pypdf_errors.DependencyError) as exc:
-            raise ValueError(
+            raise InvalidFileInputError(
                 f"PDF file '{filename}' is encrypted or password-protected. "
                 f"Remove the password protection and upload an unlocked copy."
             ) from exc
+        except (pypdf_errors.PdfReadError, zlib.error, ValueError, KeyError, TypeError, OverflowError, RuntimeError) as exc:
+            raise InvalidFileInputError(
+                f"Corrupt or unreadable content on page {idx + 1} of PDF '{filename}': {exc}"
+            ) from exc
         cleaned = _normalize_pdf_text(raw_text)
-        non_ws_chars += len(re.sub(r"\s+", "", cleaned))
         if cleaned:
+            remaining = max_chars - extracted_chars
+            if remaining <= 0:
+                truncated_chars = True
+                break
+            if len(cleaned) > remaining:
+                cleaned = cleaned[:remaining]
+                truncated_chars = True
+            non_ws_chars += len(re.sub(r"\s+", "", cleaned))
+            extracted_chars += len(cleaned)
             page_blocks.append(f"--- Page {idx + 1} ---\n{cleaned}")
+            if truncated_chars:
+                break
 
     header = f"Attached PDF — {filename}:"
     parts: list[str] = [header]
@@ -476,6 +615,9 @@ def extract_pdf_text_blocks(
         parts.append("[WARNING: PDF appears scanned or image-only; no selectable text extracted]")
     else:
         parts.append("\n\n".join(page_blocks))
+
+    if truncated_chars:
+        parts.append(f"[WARNING: PDF '{filename}' extracted text truncated at {max_chars:,} characters]")
 
     if total_pages > max_pages:
         parts.append(f"[WARNING: PDF '{filename}' truncated at {max_pages} of {total_pages} pages]")
@@ -489,45 +631,61 @@ def load_attached_files(
     project_root: pathlib.Path | None = None,
     max_xlsx_bytes: int = DEFAULT_XLSX_MAX_BYTES,
     max_pdf_bytes: int = DEFAULT_PDF_MAX_BYTES,
+    allowed_root: pathlib.Path | None = None,
 ) -> str:
     """
     Loads one or more local CSV/TSV/Excel(.xlsx)/PDF(.pdf)/Markdown/TXT/JSON files for Cubit analysis.
+    Enforces allowlisted-root path sandboxing (blocking `..` traversal and dotfiles/secrets) and
+    pre-read file size caps (`stat().st_size` / bounded stream reads) before loading bytes into RAM.
     Wraps CSV/TSV/Excel sheets in fenced blocks so `cubit_verifier` automatically audits embedded tables.
     """
+    eff_root = (
+        pathlib.Path(allowed_root).resolve()
+        if allowed_root is not None
+        else get_allowed_root(default_root=project_root)
+    )
     blocks: list[str] = []
     for raw_p in paths:
         p_str = (raw_p or "").strip().strip('"').strip("'")
         if not p_str:
             continue
-        p = pathlib.Path(p_str)
-        if not p.is_absolute() and not p.exists() and project_root is not None:
-            cand = project_root / p
-            if cand.exists():
-                p = cand
+        p = validate_sandboxed_path(p_str, allowed_root=eff_root)
         if not p.exists() or not p.is_file():
-            raise RuntimeError(f"Attached file not found: {p_str}")
-        raw_bytes = p.read_bytes()
+            raise InvalidFileInputError(f"Attached file not found: {p_str}")
+
+        try:
+            file_size = p.stat().st_size
+        except OSError as exc:
+            raise InvalidFileInputError(f"Unable to inspect attached file '{p.name}': {exc}") from exc
+
         ext = p.suffix.lower()
         if ext == ".xlsx":
-            xlsx_cap = max(max_xlsx_bytes, max_bytes_per_file * 4)
-            if len(raw_bytes) > xlsx_cap:
-                raise RuntimeError(f"Excel file exceeds size cap ({xlsx_cap:,} bytes): {p.name}")
+            xlsx_cap = min(max_xlsx_bytes, DEFAULT_XLSX_MAX_BYTES)
+            if file_size > xlsx_cap:
+                raise InvalidFileInputError(f"Excel file exceeds size cap ({xlsx_cap:,} bytes): {p.name}")
+            raw_bytes = p.read_bytes()
             blocks.append(extract_xlsx_as_csv_blocks(raw_bytes, filename=p.name))
             continue
         if ext == ".pdf":
+            if file_size > max_pdf_bytes:
+                raise InvalidFileInputError(f"PDF file '{p.name}' exceeds size cap ({max_pdf_bytes:,} bytes).")
+            raw_bytes = p.read_bytes()
             blocks.append(extract_pdf_text_blocks(raw_bytes, filename=p.name, max_bytes=max_pdf_bytes))
             continue
-        truncated = False
-        if len(raw_bytes) > max_bytes_per_file:
+
+        # Bounded stream read prevents OOM on multi-GB text/CSV files before truncation
+        with p.open("rb") as fh:
+            raw_bytes = fh.read(max_bytes_per_file + 1)
+        truncated = len(raw_bytes) > max_bytes_per_file
+        if truncated:
             raw_bytes = raw_bytes[:max_bytes_per_file]
-            truncated = True
         try:
             content = raw_bytes.decode("utf-8-sig").strip()
         except UnicodeDecodeError:
             try:
                 content = raw_bytes.decode("cp1252").strip()
             except UnicodeDecodeError as exc:
-                raise RuntimeError(f"Attached file is not readable text/CSV: {p.name}") from exc
+                raise InvalidFileInputError(f"Attached file is not readable text/CSV: {p.name}") from exc
         if truncated:
             content += f"\n... [truncated at {max_bytes_per_file:,} bytes]"
         if ext in (".csv", ".tsv"):

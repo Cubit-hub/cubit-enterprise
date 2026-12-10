@@ -23,6 +23,7 @@ import tempfile
 import threading
 import unittest
 import zipfile
+import zlib
 from unittest import mock
 
 import openpyxl
@@ -281,10 +282,60 @@ class TestExcelIngestion(unittest.TestCase):
             zf.writestr("xl/worksheets/sheet1.xml", b"<x>" + (b"A" * (21 * 1024 * 1024)) + b"</x>")
 
         with mock.patch.object(openpyxl, "load_workbook") as m_load:
-            with self.assertRaises(RuntimeError) as ctx_bomb:
+            with self.assertRaises(ValueError) as ctx_bomb:
                 ingestion.extract_xlsx_as_csv_blocks(bomb_buf.getvalue(), filename="bomb.xlsx")
             m_load.assert_not_called()
         self.assertIn("ZIP-bomb", str(ctx_bomb.exception))
+
+    def test_utf16_xml_xxe_blocked_before_openpyxl_opens(self) -> None:
+        for encoding in ("utf-16", "utf-16-le", "utf-16-be"):
+            with self.subTest(encoding=encoding):
+                xxe_xml = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE lolz [<!ENTITY lol "UTF16_EXPANDED">]><sst><si><t>&lol;</t></si></sst>'
+                xxe_buf = io.BytesIO()
+                with zipfile.ZipFile(xxe_buf, "w") as zf:
+                    zf.writestr("xl/sharedStrings.xml", xxe_xml.encode(encoding))
+                    zf.writestr("xl/worksheets/sheet1.xml", "<worksheet><sheetData/></worksheet>")
+
+                with mock.patch.object(openpyxl, "load_workbook") as m_load:
+                    with self.assertRaises(ValueError) as ctx:
+                        ingestion.extract_xlsx_as_csv_blocks(xxe_buf.getvalue(), filename="utf16_xxe.xlsx")
+                    m_load.assert_not_called()
+                self.assertIn("DTD/ENTITY", str(ctx.exception))
+
+    def test_non_xml_rels_target_xxe_and_zip_bomb_blocked_before_openpyxl_opens(self) -> None:
+        # 1. XXE hidden inside non-.xml member (xl/sharedStrings.dat) referenced via workbook.xml.rels
+        dat_xxe_buf = io.BytesIO()
+        with zipfile.ZipFile(dat_xxe_buf, "w") as zf:
+            zf.writestr(
+                "xl/_rels/workbook.xml.rels",
+                '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.dat"/>'
+                "</Relationships>",
+            )
+            zf.writestr("xl/worksheets/sheet1.xml", "<worksheet><sheetData/></worksheet>")
+            zf.writestr(
+                "xl/sharedStrings.dat",
+                '<!DOCTYPE lolz [<!ENTITY lol "EXPANDED_ENTITY">]><sst><si><t>&lol;</t></si></sst>',
+            )
+
+        with mock.patch.object(openpyxl, "load_workbook") as m_load:
+            with self.assertRaises(ValueError) as ctx_dat_xxe:
+                ingestion.extract_xlsx_as_csv_blocks(dat_xxe_buf.getvalue(), filename="dat_xxe.xlsx")
+            m_load.assert_not_called()
+        self.assertIn("DTD/ENTITY", str(ctx_dat_xxe.exception))
+
+        # 2. ZIP-bomb hidden inside non-.xml member (xl/payload.dat)
+        dat_bomb_buf = io.BytesIO()
+        with zipfile.ZipFile(dat_bomb_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("xl/worksheets/sheet1.xml", "<worksheet><sheetData/></worksheet>")
+            zf.writestr("xl/payload.dat", b"B" * (21 * 1024 * 1024))
+
+        with mock.patch.object(openpyxl, "load_workbook") as m_load:
+            with self.assertRaises(ValueError) as ctx_dat_bomb:
+                ingestion.extract_xlsx_as_csv_blocks(dat_bomb_buf.getvalue(), filename="dat_bomb.xlsx")
+            m_load.assert_not_called()
+        self.assertIn("ZIP-bomb", str(ctx_dat_bomb.exception))
 
 
 class TestPdfIngestionAndEndToEnd(unittest.TestCase):
@@ -419,11 +470,13 @@ class TestPdfIngestionAndEndToEnd(unittest.TestCase):
             outside_pdf = outside_root / "secret.pdf"
             outside_pdf.write_bytes(pdf_bytes)
 
-            # CLI loader supports .pdf directly & prose-math signal gate detects prose dates/numbers
-            cli_block = cubit.load_attached_files([str(allowed_pdf)])
+            # CLI loader supports .pdf inside allowed root & blocks outside root / secrets
+            cli_block = cubit.load_attached_files([str(allowed_pdf)], allowed_root=allowed_root)
             self.assertIn("Attached PDF — msa_renewal.pdf:", cli_block)
             self.assertIn("2026-06-01", cli_block)
             self.assertTrue(pm.has_quantitative_prose_signals(cli_block))
+            with self.assertRaises(PermissionError):
+                cubit.load_attached_files([str(outside_pdf)], allowed_root=allowed_root)
 
             # MCP cubit_verify works inside allowed root and blocks outside root
             with mock.patch.dict(os.environ, {"CUBIT_MCP_ALLOWED_ROOT": str(allowed_root)}):
@@ -435,6 +488,80 @@ class TestPdfIngestionAndEndToEnd(unittest.TestCase):
                 mcp_blocked = mcp.dispatch_tool("cubit_verify", {"attach_files": [str(outside_pdf)]})
                 self.assertIn("error", mcp_blocked)
                 self.assertIn("outside allowed root", mcp_blocked["error"].lower())
+
+    def test_pdf_extracted_char_cap_and_per_page_error_mapped_to_value_error(self) -> None:
+        pdf_bytes = _build_minimal_pdf_bytes([
+            ["Line one with enough characters to test character truncation cleanly."],
+            ["Page two should not be included after the char cap triggers."],
+        ])
+        out = ingestion.extract_pdf_text_blocks(pdf_bytes, filename="dense.pdf", max_chars=30)
+        self.assertIn("[WARNING: PDF 'dense.pdf' extracted text truncated at 30 characters]", out)
+        self.assertNotIn("Page two should not be included", out)
+
+        # Simulate a corrupt FlateDecode stream error inside pypdf page.extract_text()
+        fake_page = mock.Mock()
+        fake_page.extract_text.side_effect = zlib.error("Error -3 while decompressing data")
+        fake_reader = mock.Mock()
+        fake_reader.is_encrypted = False
+        fake_reader.pages = [fake_page]
+        with mock.patch.object(pypdf, "PdfReader", return_value=fake_reader):
+            with self.assertRaises(ValueError) as ctx_corrupt:
+                ingestion.extract_pdf_text_blocks(pdf_bytes, filename="corrupt_page.pdf")
+        self.assertIn("Corrupt or unreadable content on page 1", str(ctx_corrupt.exception))
+
+    def test_cli_and_loader_path_sandboxing_and_pre_read_size_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as td_root, tempfile.TemporaryDirectory() as td_outside:
+            root = pathlib.Path(td_root).resolve()
+            outside = pathlib.Path(td_outside).resolve()
+
+            (root / ".env").write_text("GEMINI_API_KEY=secret\n", encoding="utf-8")
+            (root / ".gemini_key").write_text("secret-key\n", encoding="utf-8")
+            git_dir = root / ".git"
+            git_dir.mkdir()
+            (git_dir / "config").write_text("[core]\n", encoding="utf-8")
+            sub = root / "sub"
+            sub.mkdir()
+            valid_note = root / "memo.txt"
+            valid_note.write_text("Audit this Q4 vendor proposal.", encoding="utf-8")
+            outside_file = outside / "secret.txt"
+            outside_file.write_text("outside secret", encoding="utf-8")
+
+            # Valid file inside allowed root succeeds
+            self.assertEqual(cubit.load_note_file("memo.txt", allowed_root=root), "Audit this Q4 vendor proposal.")
+            self.assertIn("Audit this Q4 vendor proposal.", cubit.load_attached_files(["memo.txt"], allowed_root=root))
+
+            # Dotfiles, secret files, traversal ('..'), and outside paths are blocked for BOTH attach and note
+            for bad_target in (
+                ".env",
+                ".gemini_key",
+                ".git/config",
+                "sub/../memo.txt",
+                "../outside.txt",
+                str(outside_file),
+            ):
+                with self.subTest(bad_target=bad_target):
+                    with self.assertRaises(PermissionError):
+                        cubit.load_attached_files([bad_target], allowed_root=root)
+                    with self.assertRaises(PermissionError):
+                        cubit.load_note_file(bad_target, allowed_root=root)
+
+            # Pre-read stat().st_size cap blocks oversized .xlsx BEFORE read_bytes() is ever called
+            big_xlsx = root / "huge.xlsx"
+            big_xlsx.write_bytes(b"0" * 2048)
+            with mock.patch.object(pathlib.Path, "read_bytes", side_effect=AssertionError("read_bytes must not run before stat check")):
+                with self.assertRaises(ValueError) as ctx_big:
+                    ingestion.load_attached_files(
+                        [str(big_xlsx)],
+                        allowed_root=root,
+                        max_xlsx_bytes=1024,
+                    )
+            self.assertIn("exceeds size cap", str(ctx_big.exception))
+
+            # Bounded stream read truncates oversized text/CSV without reading whole file into RAM
+            big_csv = root / "huge.csv"
+            big_csv.write_text("A,B\n" + ("1,2\n" * 500), encoding="utf-8")
+            out_csv = ingestion.load_attached_files([str(big_csv)], allowed_root=root, max_bytes_per_file=64)
+            self.assertIn("truncated at 64 bytes", out_csv)
 
 
 if __name__ == "__main__":

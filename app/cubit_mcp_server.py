@@ -23,6 +23,7 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 import Cubit as cubit
+import cubit_ingestion as ingestion
 import cubit_verifier as cv
 
 SERVER_INFO = {
@@ -30,6 +31,7 @@ SERVER_INFO = {
     "version": getattr(cubit, "CUBIT_VERSION", "v1.0.0-alpha"),
 }
 PROTOCOL_VERSION = "2024-11-05"
+MAX_STDIO_FRAME_BYTES = 10 * 1024 * 1024  # 10 MB cap on Content-Length stdio frames
 
 TOOLS = [
     {
@@ -133,29 +135,7 @@ def _validate_attach_paths(attach_files: list[str] | None) -> list[str]:
         p_str = str(raw_p or "").strip().strip('"').strip("'")
         if not p_str:
             continue
-        if "\x00" in p_str:
-            raise PermissionError(f"Access denied: invalid path containing NUL byte ('{p_str}').")
-
-        p = pathlib.Path(p_str)
-        resolved = p.resolve() if p.is_absolute() else (allowed_root / p).resolve()
-
-        if not resolved.is_relative_to(allowed_root):
-            raise PermissionError(
-                f"Access denied: attached file '{p_str}' is outside allowed root ({allowed_root})."
-            )
-
-        rel = resolved.relative_to(allowed_root)
-        if not rel.parts:
-            raise PermissionError(
-                f"Access denied: attached path '{p_str}' must point to a file inside the allowed root."
-            )
-
-        raw_hidden = [part for part in p.parts if part not in (".", "..") and part.startswith(".")]
-        if any(part.startswith(".") for part in rel.parts) or raw_hidden:
-            raise PermissionError(
-                f"Access denied: hidden or dotfile paths are blocked ('{p_str}')."
-            )
-
+        resolved = ingestion.validate_sandboxed_path(p_str, allowed_root=allowed_root)
         validated.append(str(resolved))
     return validated
 
@@ -167,7 +147,7 @@ def _combine_text_and_files(text: str, attach_files: list[str] | None) -> str:
     if attach_files:
         safe_paths = _validate_attach_paths(attach_files)
         if safe_paths:
-            att_blk = cubit.load_attached_files(safe_paths)
+            att_blk = cubit.load_attached_files(safe_paths, allowed_root=_get_allowed_root())
             if att_blk:
                 parts.append(att_blk)
     return "\n\n".join(parts)
@@ -315,7 +295,7 @@ def handle_jsonrpc_message(msg: dict) -> dict | None:
         }
 
 
-def _read_next_message(stream) -> dict | None:
+def _read_next_message(stream, max_frame_bytes: int = MAX_STDIO_FRAME_BYTES) -> dict | None:
     """Reads either newline-delimited JSON-RPC (MCP stdio spec) or Content-Length framed messages."""
     while True:
         line = stream.readline()
@@ -327,8 +307,12 @@ def _read_next_message(stream) -> dict | None:
         if s.lower().startswith("content-length:"):
             try:
                 length = int(s.split(":", 1)[1].strip())
-            except ValueError:
-                continue
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length header.") from exc
+            if length <= 0 or length > max_frame_bytes:
+                raise ValueError(
+                    f"Content-Length {length} out of allowed bounds (1..{max_frame_bytes} bytes)."
+                )
             while True:
                 hdr = stream.readline()
                 if not hdr or not hdr.strip():
@@ -337,6 +321,8 @@ def _read_next_message(stream) -> dict | None:
             if not body:
                 return None
             return json.loads(body)
+        if len(s.encode("utf-8")) > max_frame_bytes:
+            raise ValueError(f"JSON-RPC message exceeds max frame size ({max_frame_bytes} bytes).")
         return json.loads(s)
 
 
@@ -351,7 +337,7 @@ def serve_stdio() -> int:
             if resp is not None:
                 sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
                 sys.stdout.flush()
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, ValueError) as exc:
             err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}}
             sys.stdout.write(json.dumps(err) + "\n")
             sys.stdout.flush()
