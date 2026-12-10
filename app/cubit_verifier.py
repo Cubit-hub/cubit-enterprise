@@ -1157,11 +1157,13 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                 if underwater:
                     underwater.sort(key=lambda x: x[0], reverse=True)
                     agg_loss = sum(x[0] for x in underwater)
+                    p_hdr = headers[price_col]
+                    c_hdr = headers[cost_col]
                     top_desc = "; ".join(
                         (
-                            f"'{nm}' ({_fmt_money(pv)} vs {_fmt_money(cv_r)} = -{_fmt_money(lu)}/unit x {qv:,.0f} = -{_fmt_money(tl)})"
+                            f"'{nm}' ({p_hdr} {_fmt_money(pv)} vs {c_hdr} {_fmt_money(cv_r)} = -{_fmt_money(lu)}/unit x {qv:,.0f} = -{_fmt_money(tl)})"
                             if qv is not None
-                            else f"'{nm}' ({_fmt_money(pv)} vs {_fmt_money(cv_r)} = -{_fmt_money(lu)})"
+                            else f"'{nm}' ({p_hdr} {_fmt_money(pv)} vs {c_hdr} {_fmt_money(cv_r)} = -{_fmt_money(lu)})"
                         )
                         for tl, nm, pv, cv_r, qv, lu in underwater[:5]
                     )

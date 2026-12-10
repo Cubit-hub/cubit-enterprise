@@ -258,6 +258,9 @@ class TestCubitWebAppIntegrationAndSecurity(unittest.TestCase):
         md_src = _extract_js_block("function renderSimpleMarkdown(md)", "function renderChecks")
         self.assertIn("escHtml(", md_src)
 
+        clear_src = _extract_js_block('document.getElementById("btnClear").onclick', "const FRIENDLY_LABELS")
+        self.assertIn('document.getElementById("modeSel").value = "auto"', clear_src)
+
     def test_csrf_blocks_cross_origin_text_plain_and_mismatched_origin_and_host(self) -> None:
         payload_bytes = json.dumps({"prompt": "Burn API budget", "tier": "fast"}).encode("utf-8")
         with (

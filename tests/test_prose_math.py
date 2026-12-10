@@ -659,6 +659,7 @@ class TestRealWorldFinancialMathAndProseEdgeCases(unittest.TestCase):
         self.assertEqual(nm_hits[0].details["rows"], ["Enterprise"])
         self.assertAlmostEqual(nm_hits[0].details["total_loss"], 13750.0, places=2)
         self.assertIn("'COGS' exceeds 'Sales'", nm_hits[0].summary)
+        self.assertIn("Sales $106,250.00 vs COGS $120,000.00", nm_hits[0].summary)
 
 
 if __name__ == "__main__":

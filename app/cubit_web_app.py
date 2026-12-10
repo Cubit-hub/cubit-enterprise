@@ -282,6 +282,7 @@ dropzone.ondrop = (e) => { e.preventDefault(); dropzone.classList.remove("over")
 
 document.getElementById("btnClear").onclick = () => {
   attachedFiles.length = 0; renderFiles(); promptBox.value = "";
+  document.getElementById("modeSel").value = "auto";
   verifyPanel.classList.add("hidden"); reportPanel.classList.add("hidden");
   statusEl.textContent = "Cleared.";
 };
@@ -729,14 +730,28 @@ class CubitWebHandler(BaseHTTPRequestHandler):
 
         return None
 
+    def _drain_small_unread_body(self, max_drain: int = 8192) -> None:
+        """
+        Drains small unread POST bodies (<= 8 KB) before returning early 403/404/415/429
+        responses so Windows TCP does not emit a connection reset (WinError 10053).
+        """
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+            if 0 < length <= max_drain:
+                self.rfile.read(length)
+        except Exception:
+            pass
+
     def do_POST(self) -> None:
         try:
             if self.path not in ("/api/verify", "/api/audit"):
+                self._drain_small_unread_body()
                 self._send_json({"error": "Unknown API endpoint"}, status=HTTPStatus.NOT_FOUND)
                 return
 
             csrf_err = self._validate_post_csrf()
             if csrf_err is not None:
+                self._drain_small_unread_body()
                 status_code, err_msg = csrf_err
                 self._send_json({"error": err_msg}, status=status_code)
                 return
@@ -744,6 +759,7 @@ class CubitWebHandler(BaseHTTPRequestHandler):
             if self.path == "/api/audit":
                 client_ip = (self.client_address[0] if self.client_address else "local")
                 if not check_audit_rate_limit(client_ip):
+                    self._drain_small_unread_body()
                     self._send_json(
                         {"error": "Rate limit exceeded on /api/audit (max 20 requests/minute)."},
                         status=HTTPStatus.TOO_MANY_REQUESTS,
