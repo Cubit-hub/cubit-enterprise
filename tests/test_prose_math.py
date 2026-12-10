@@ -436,5 +436,190 @@ class TestEndToEndRoutedProseMathGate(unittest.TestCase):
         self.assertIn("33.3%", res.text)
 
 
+class TestRealWorldFinancialMathAndProseEdgeCases(unittest.TestCase):
+    def test_multi_section_pnl_clean_and_broken_section(self) -> None:
+        clean_pnl = (
+            "Line Item,Amount\n"
+            "Product Revenue,$100000\n"
+            "Service Revenue,$50000\n"
+            "Total Revenue,$150000\n"
+            "Direct Labor,$30000\n"
+            "Cloud Hosting,$20000\n"
+            "Total COGS,$50000\n"
+            "Gross Profit,$100000\n"
+        )
+        rep_clean = cv.run_deterministic_verifiers(clean_pnl)
+        self.assertEqual(rep_clean.checks, [])
+
+        broken_pnl = clean_pnl.replace("Total COGS,$50000", "Total COGS,$60000")
+        rep_broken = cv.run_deterministic_verifiers(broken_pnl)
+        sum_hits = [c for c in rep_broken.checks if c.category == "TABLE_SUM_MISMATCH"]
+        self.assertEqual(len(sum_hits), 1)
+        self.assertEqual(sum_hits[0].details["section"], "Total COGS")
+        self.assertAlmostEqual(sum_hits[0].details["actual_sum"], 50000.0, places=2)
+        self.assertAlmostEqual(sum_hits[0].details["stated_total"], 60000.0, places=2)
+
+    def test_credit_memos_preserved_in_duplicate_net_reconciliation(self) -> None:
+        ledger = (
+            "Vendor,Amount\n"
+            "Alpha Corp,$10000\n"
+            "Alpha Corp,$10000\n"
+            "Credit Memo,-$2000\n"
+            "Total,$18000\n"
+        )
+        rep = cv.run_deterministic_verifiers(ledger)
+        dup_hits = [c for c in rep.checks if c.category == "TABLE_DUPLICATE_ROW_CHECK"]
+        self.assertEqual(len(dup_hits), 1)
+        self.assertAlmostEqual(dup_hits[0].details["dedup_total"], 8000.0, places=2)
+
+    def test_blank_dash_cells_do_not_blind_sums_but_ref_errors_do_not_fabricate(self) -> None:
+        dash_tbl = (
+            "Vendor,Spend\n"
+            "Alpha,$10000\n"
+            "Pending Vendor,-\n"
+            "Beta,$15000\n"
+            "Total,$99999\n"
+        )
+        rep_dash = cv.run_deterministic_verifiers(dash_tbl)
+        sum_hits = [c for c in rep_dash.checks if c.category == "TABLE_SUM_MISMATCH"]
+        self.assertEqual(len(sum_hits), 1)
+        self.assertAlmostEqual(sum_hits[0].details["actual_sum"], 25000.0, places=2)
+
+        ref_tbl = (
+            "Vendor,Spend\n"
+            "Alpha,$10000\n"
+            "Broken,#REF!\n"
+            "Beta,$15000\n"
+            "Total,$25000\n"
+        )
+        rep_ref = cv.run_deterministic_verifiers(ref_tbl)
+        self.assertEqual([c for c in rep_ref.checks if c.category == "TABLE_SUM_MISMATCH"], [])
+
+    def test_no_unscoped_prose_cross_wiring_q3_q4_unit_cogs_truncation_and_currency_parsing(self) -> None:
+        # 1. Division A prose budget cap must NOT cross-wire onto Division B table in default mode
+        cross_doc = (
+            "Division A has a strict $50,000 travel budget cap for Q4.\n\n"
+            "Division B Ops Spend:\n"
+            "Vendor,Spend\n"
+            "CloudOps,$20000\n"
+            "SecOps,$15000\n"
+            "Total,$35000\n"
+        )
+        self.assertEqual(cv.run_deterministic_verifiers(cross_doc).checks, [])
+
+        # 2. Multi-sheet Q3 vs Q4 and Budget vs Actuals must NOT trigger false CROSS_TABLE_TOTAL_MISMATCH
+        q3_q4 = (
+            "Attached Excel Sheet — board.xlsx [Q3]:\n"
+            "```csv\nRegion,Revenue\nEast,$100000\nWest,$100000\nTotal,$200000\n```\n\n"
+            "Attached Excel Sheet — board.xlsx [Q4]:\n"
+            "```csv\nRegion,Revenue\nEast,$120000\nWest,$130000\nTotal,$250000\n```"
+        )
+        self.assertEqual(
+            [c for c in cv.run_deterministic_verifiers(q3_q4).checks if c.category == "CROSS_TABLE_TOTAL_MISMATCH"],
+            [],
+        )
+
+        # 3. Truncated 2,000-row sheet must NOT participate in CROSS_TABLE_TOTAL_MISMATCH
+        trunc_multi = (
+            "Attached Excel Sheet — big.xlsx [ExportA]:\n"
+            "```csv\nRegion,Q4 Revenue\nEast,$100000\nWest,$100000\n```\n"
+            "[WARNING: Sheet 'ExportA' truncated at 2000 rows]\n\n"
+            "Attached Excel Sheet — big.xlsx [ExportB]:\n"
+            "```csv\nRegion,Q4 Revenue\nEast,$120000\nWest,$130000\n```"
+        )
+        self.assertEqual(
+            [c for c in cv.run_deterministic_verifiers(trunc_multi).checks if c.category == "CROSS_TABLE_TOTAL_MISMATCH"],
+            [],
+        )
+
+        # 4. Unit Price ($80) vs Total COGS ($50,000) must NOT trigger false underwater SKU alert
+        unit_vs_cogs = (
+            "SKU,Units Sold,Unit Price,COGS\n"
+            "SKU-1,1000,$80,$50000\n"
+            "SKU-2,500,$90,$30000\n"
+        )
+        self.assertEqual(
+            [c for c in cv.run_deterministic_verifiers(unit_vs_cogs).checks if c.category == "TABLE_NEGATIVE_MARGIN_ROWS"],
+            [],
+        )
+
+        # 5. European thousands, accounting negatives, and ISO currency codes parse cleanly
+        self.assertAlmostEqual(cv.parse_scaled_number("€1.500"), 1500.0, places=2)
+        self.assertAlmostEqual(cv.parse_scaled_number("1.250.000"), 1250000.0, places=2)
+        self.assertAlmostEqual(cv.parse_scaled_number("$(500.00)"), -500.0, places=2)
+        self.assertAlmostEqual(cv.parse_scaled_number("USD 1,200.50"), 1200.50, places=2)
+        self.assertAlmostEqual(cv.parse_scaled_number("CAD 500"), 500.0, places=2)
+        # US 3-decimal precision without Euro stays decimal
+        self.assertAlmostEqual(cv.parse_scaled_number("$1.500"), 1.5, places=3)
+
+    def test_prose_math_percent_units_long_formula_fenced_memo_and_negative_date_post_gate(self) -> None:
+        # 1. String percentage input ("75%") normalizes to 0.75 for cac / (arpu * gm) -> 16.0 (not 0.16)
+        specs_pct = [
+            {
+                "entity": "Cloud SaaS",
+                "metric": "CAC Payback",
+                "inputs": {"cac": 14400, "arpu": 1200, "gm": "75%"},
+                "formula": "cac / (arpu * gm)",
+                "claimed_value": 12,
+                "source_quote": "CAC $14,400, ARPU $1,200, 75% GM",
+            },
+            # 2. Computed decimal 0.3333 vs claimed "33.3%" is consistent (NOT a false discrepancy)
+            {
+                "entity": "Product A",
+                "metric": "Gross Margin",
+                "inputs": {"price": 180, "cost": 120},
+                "formula": "(price - cost) / price",
+                "claimed_value": "33.3%",
+                "source_quote": "price $180, cost $120, 33.3% margin",
+            },
+            # 3. Valid 12-variable sum does NOT get silently dropped by 200-char string expansion
+            {
+                "entity": "Annual OpEx",
+                "metric": "12-Month Sum",
+                "inputs": {f"v{i}": 1000 * i for i in range(1, 13)},
+                "formula": "v1+v2+v3+v4+v5+v6+v7+v8+v9+v10+v11+v12",
+                "claimed_value": 78000,
+                "source_quote": "Monthly spend sums to $78,000",
+            },
+        ]
+        checks = pm.evaluate_prose_calculations(specs_pct)
+        self.assertEqual(len(checks), 3)
+        by_ent = {c.details["entity"]: c for c in checks}
+        self.assertAlmostEqual(by_ent["Cloud SaaS"].details["computed_value"], 16.0, places=3)
+        self.assertTrue(by_ent["Cloud SaaS"].details["has_discrepancy"])
+        self.assertFalse(by_ent["Product A"].details["has_discrepancy"])
+        self.assertAlmostEqual(by_ent["Annual OpEx"].details["computed_value"], 78000.0, places=2)
+        self.assertFalse(by_ent["Annual OpEx"].details["has_discrepancy"])
+
+        # 4. Pasted prose memo inside plain ```...``` fence is NOT blinded at the signal gate
+        fenced_memo = (
+            "Please review this pasted AI memo:\n"
+            "```\n"
+            "Our product sells at $180 with $120 unit cost, giving 50% margin.\n"
+            "```\n"
+        )
+        self.assertTrue(pm.has_quantitative_prose_signals(fenced_memo))
+
+        # 5. Negative date delta (-13 days) passes post-gate when phrased naturally as "closed 13 days ago"
+        neg_date_chk = cv.VerificationCheck(
+            category="PROSE_CALC",
+            summary="Vendor MSA — Days Remaining: -13",
+            details={
+                "entity": "Vendor MSA",
+                "metric": "Days Remaining to Notice Cutoff",
+                "formula": "date_diff_days(today, date_add_days(renewal_date, -notice_days))",
+                "computed_value": -13.0,
+                "claimed_value": 5.0,
+                "has_discrepancy": True,
+            },
+        )
+        rep_neg = cv.VerificationReport(checks=[neg_date_chk])
+        issues = cv.verify_output_against_checks(
+            "You missed the cancellation cutoff: the notice window closed 13 days ago on 2026-04-02.",
+            rep_neg,
+        )
+        self.assertEqual(issues, [])
+
+
 if __name__ == "__main__":
     unittest.main()

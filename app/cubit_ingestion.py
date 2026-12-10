@@ -140,10 +140,10 @@ _BRACKET_TAG_RE = re.compile(r"\[[^\]]*\]")
 _QUOTED_TEXT_RE = re.compile(r'"([^"]*)"')
 _DECIMAL_SPEC_RE = re.compile(r"\.([0#?]+)")
 
-# Fast byte-level XML scan for uncached formula cells: <c ...>...<f...>...</c> lacking a non-empty <v>...</v>
-_CELL_XML_RE = re.compile(rb"<c\b[^>]*>.*?</c>", flags=re.DOTALL)
-_FORMULA_TAG_RE = re.compile(rb"<f(?:\s|>|/)")
-_NONEMPTY_VAL_TAG_RE = re.compile(rb"<v(?:\s[^>]*)?>\s*[^<\s][^<]*</v>")
+# Fast byte-level XML scan for uncached formula cells (supports default & namespaced OOXML like <x:c><x:f>)
+_CELL_XML_RE = re.compile(rb"<(?:[A-Za-z0-9_]+:)?c\b[^>]*>.*?</(?:[A-Za-z0-9_]+:)?c>", flags=re.DOTALL)
+_FORMULA_TAG_RE = re.compile(rb"<(?:[A-Za-z0-9_]+:)?f(?:\s|>|/)")
+_NONEMPTY_VAL_TAG_RE = re.compile(rb"<(?:[A-Za-z0-9_]+:)?v(?:\s[^>]*)?>\s*[^<\s][^<]*</(?:[A-Za-z0-9_]+:)?v>")
 
 
 def _xlsx_col_ref_to_idx(ref: str) -> int:
@@ -242,7 +242,7 @@ def _preflight_xlsx_archive(raw_bytes: bytes, filename: str) -> dict:
                     f"Blocked unsafe DTD/ENTITY declaration inside '{filename}:{name}'."
                 )
 
-            if low_name.startswith("xl/worksheets/") and low_name.endswith(".xml") and b"<f" in member_bytes:
+            if low_name.startswith("xl/worksheets/") and low_name.endswith(".xml") and (b"<f" in member_bytes or b":f" in member_bytes):
                 for cell_m in _CELL_XML_RE.finditer(member_bytes):
                     cell_xml = cell_m.group(0)
                     if _FORMULA_TAG_RE.search(cell_xml) and not _NONEMPTY_VAL_TAG_RE.search(cell_xml):
@@ -427,6 +427,7 @@ def extract_xlsx_as_csv_blocks(
         raise InvalidFileInputError(f"Invalid .xlsx workbook: {filename} ({exc})") from exc
 
     blocks: list[str] = []
+    skipped_hidden_sheets: list[str] = []
     sheet_cap_warning = ""
     try:
         all_sheetnames = list(wb.sheetnames)
@@ -439,6 +440,11 @@ def extract_xlsx_as_csv_blocks(
 
         for sh_title in target_sheets:
             ws = wb[sh_title]
+            sheet_state = str(getattr(ws, "sheet_state", "visible") or "visible").lower()
+            if sheet_state != "visible":
+                skipped_hidden_sheets.append(sh_title)
+                continue
+
             parsed_rows: list[list[str]] = []
             max_cols = 0
             truncated_sheet = False
@@ -462,20 +468,35 @@ def extract_xlsx_as_csv_blocks(
             if not parsed_rows:
                 continue
 
-            # Separate leading 1-cell report title/banner rows (common in QuickBooks/NetSuite Excel exports)
+            # Trim leading all-empty columns (e.g., reports indented into Column B)
+            first_nonempty_col = min(
+                (next((idx for idx, c in enumerate(r) if c != ""), len(r)) for r in parsed_rows),
+                default=0,
+            )
+            if first_nonempty_col > 0:
+                parsed_rows = [r[first_nonempty_col:] for r in parsed_rows]
+                max_cols = max((len(r) for r in parsed_rows), default=0)
+
+            # Separate leading 1-cell title banners AND 2-cell metadata rows (e.g., "Company: | ACME Corp")
             banner_lines: list[str] = []
             while len(parsed_rows) >= 3:
                 non_empty_top = [c for c in parsed_rows[0] if c]
-                if len(non_empty_top) >= 2:
-                    break
-                if non_empty_top:
+                if len(non_empty_top) == 1:
                     banner_lines.append(non_empty_top[0])
-                parsed_rows.pop(0)
+                    parsed_rows.pop(0)
+                    continue
+                if len(non_empty_top) == 2 and non_empty_top[0].rstrip().endswith(":"):
+                    banner_lines.append(f"{non_empty_top[0]} {non_empty_top[1]}")
+                    parsed_rows.pop(0)
+                    continue
+                break
 
             buf = io.StringIO()
             writer = csv.writer(buf, lineterminator="\n")
             for r in parsed_rows:
-                writer.writerow(r + [""] * (max_cols - len(r)))
+                # Escape triple backticks inside cell values so they can never break out of the ```csv fence
+                safe_row = [c.replace("```", "`` `") if "```" in c else c for c in r]
+                writer.writerow(safe_row + [""] * (max_cols - len(safe_row)))
 
             banner_note = ("\nSheet Notes: " + " | ".join(banner_lines)) if banner_lines else ""
             block_text = f"Attached Excel Sheet — {filename} [{sh_title}]:{banner_note}\n```csv\n{buf.getvalue().strip()}\n```"
@@ -493,6 +514,12 @@ def extract_xlsx_as_csv_blocks(
                 f"Open and re-save/recalculate the workbook in Excel so calculated totals are visible.]"
             )
         raise InvalidFileInputError(f"Workbook '{filename}' contains only empty sheets.")
+
+    if skipped_hidden_sheets:
+        blocks.append(
+            f"[NOTE: Skipped {len(skipped_hidden_sheets)} hidden sheet(s) in '{filename}': "
+            f"{', '.join(skipped_hidden_sheets)}]"
+        )
 
     if sheet_cap_warning:
         blocks.append(sheet_cap_warning)
@@ -561,10 +588,17 @@ def extract_pdf_text_blocks(
         raise InvalidFileInputError(f"Failed to parse PDF file '{filename}': {exc}") from exc
 
     if reader.is_encrypted:
-        raise InvalidFileInputError(
-            f"PDF file '{filename}' is encrypted or password-protected. "
-            f"Remove the password protection and upload an unlocked copy."
-        )
+        # Attempt empty-password decrypt for corporate PDFs with owner-only (print/edit) restrictions
+        unlocked = False
+        try:
+            unlocked = bool(reader.decrypt(""))
+        except Exception:
+            unlocked = False
+        if not unlocked:
+            raise InvalidFileInputError(
+                f"PDF file '{filename}' is encrypted or password-protected. "
+                f"Remove the password protection and upload an unlocked copy."
+            )
 
     try:
         total_pages = len(reader.pages)
@@ -609,7 +643,11 @@ def extract_pdf_text_blocks(
     header = f"Attached PDF — {filename}:"
     parts: list[str] = [header]
 
-    if non_ws_chars < MIN_PDF_SELECTABLE_CHARS:
+    avg_chars_per_page = non_ws_chars / max(1, pages_to_read)
+    appears_scanned = non_ws_chars < MIN_PDF_SELECTABLE_CHARS or (
+        pages_to_read >= 3 and avg_chars_per_page < 15.0 and non_ws_chars < 20 * pages_to_read
+    )
+    if appears_scanned:
         if page_blocks:
             parts.append("\n\n".join(page_blocks))
         parts.append("[WARNING: PDF appears scanned or image-only; no selectable text extracted]")

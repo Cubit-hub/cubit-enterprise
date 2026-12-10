@@ -455,6 +455,16 @@ _NUM_PRESENT_RE = re.compile(
 )
 
 
+_LEADING_CURR_PREFIX_RE = re.compile(
+    r"^(?:(?:USD|EUR|GBP|CAD|CHF|AUD|NZD|JPY|INR)\s*|[\$\u20ac\u00a3\u00a5\u20b9]\s*)",
+    flags=re.IGNORECASE,
+)
+_ALL_CURR_STRIP_RE = re.compile(
+    r"(?:(?:USD|EUR|GBP|CAD|CHF|AUD|NZD|JPY|INR)\s*|[\$\u20ac\u00a3\u00a5\u20b9])",
+    flags=re.IGNORECASE,
+)
+
+
 def parse_scaled_number(raw: str) -> float | None:
     if not raw:
         return None
@@ -465,10 +475,16 @@ def parse_scaled_number(raw: str) -> float | None:
     s = s.rstrip("*\u2020\u2021\u00b9\u00b2\u00b3 ")
     if not s:
         return None
+    had_eu_currency = ("\u20ac" in s) or bool(re.search(r"\bEUR\b", s, flags=re.IGNORECASE))
     neg = False
+    # Handle leading currency symbol before accounting parentheses, e.g. `$(500.00)` or `USD (1,200)`
+    s_no_lead_curr = _LEADING_CURR_PREFIX_RE.sub("", s, count=1).strip()
     if s.startswith("(") and s.endswith(")"):
         neg = True
         s = s[1:-1].strip().strip("*_` ")
+    elif s_no_lead_curr.startswith("(") and s_no_lead_curr.endswith(")"):
+        neg = True
+        s = s_no_lead_curr[1:-1].strip().strip("*_` ")
     if not s:
         return None
     mult = 1.0
@@ -477,7 +493,7 @@ def parse_scaled_number(raw: str) -> float | None:
         if wm:
             mult = _WORD_SUFFIX_MULT[wm.group(1).lower()]
             s = s[: wm.start()].strip()
-    s = _CURRENCY_CHARS_RE.sub("", s).replace(" ", "")
+    s = _ALL_CURR_STRIP_RE.sub("", s).replace(" ", "")
     if "," in s:
         if _EU_THOUSANDS_DEC_RE.match(s):
             s = s.replace(".", "").replace(",", ".")
@@ -485,6 +501,10 @@ def parse_scaled_number(raw: str) -> float | None:
             s = s.replace(",", ".")
         else:
             s = s.replace(",", "")
+    elif "." in s and _EU_THOUSANDS_DEC_RE.match(s):
+        # Multiple dot groups (1.250.000) or Euro thousands without cents (€1.500)
+        if s.count(".") >= 2 or had_eu_currency:
+            s = s.replace(".", "")
     if not s:
         return None
     if s.startswith("-"):
@@ -1323,12 +1343,18 @@ def verify_timeline_deadlines(text: str) -> list[VerificationCheck]:
     return checks
 
 
-def _parse_markdown_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
-    """Extracts Markdown pipe tables as (headers, rows)."""
+def _parse_markdown_tables_with_pos(text: str) -> list[tuple[int, list[str], list[list[str]]]]:
+    """Extracts Markdown pipe tables with exact character offsets as (start_pos, headers, rows)."""
     if "|" not in text:
         return []
-    tables: list[tuple[list[str], list[list[str]]]] = []
-    lines = text.splitlines()
+    tables: list[tuple[int, list[str], list[list[str]]]] = []
+    raw_lines = text.splitlines(keepends=True)
+    lines = [ln.rstrip("\r\n") for ln in raw_lines]
+    offsets: list[int] = []
+    cur_off = 0
+    for rln in raw_lines:
+        offsets.append(cur_off)
+        cur_off += len(rln)
     i = 0
     while i < len(lines) - 2:
         if "|" in lines[i] and "|" in lines[i + 1]:
@@ -1343,18 +1369,23 @@ def _parse_markdown_tables(text: str) -> list[tuple[list[str], list[list[str]]]]
                         rows.append(cells)
                     j += 1
                 if rows:
-                    tables.append((headers, rows))
+                    tables.append((offsets[i], headers, rows))
                 i = j
                 continue
         i += 1
     return tables
 
 
-def _parse_csv_blocks(text: str) -> list[tuple[list[str], list[list[str]]]]:
-    """Extracts fenced ```csv/```tsv blocks AND unfenced contiguous multi-line CSV tables."""
+def _parse_markdown_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
+    """Extracts Markdown pipe tables as (headers, rows)."""
+    return [(h, r) for _, h, r in _parse_markdown_tables_with_pos(text)]
+
+
+def _parse_csv_blocks_with_pos(text: str) -> list[tuple[int, list[str], list[list[str]]]]:
+    """Extracts fenced ```csv/```tsv blocks AND unfenced CSV tables with exact character offsets."""
     if "," not in text and "\t" not in text and ";" not in text:
         return []
-    tables: list[tuple[list[str], list[list[str]]]] = []
+    tables: list[tuple[int, list[str], list[list[str]]]] = []
     fenced_spans: list[tuple[int, int]] = []
     if "```" in text:
         for m in _FENCED_BLOCK_RE.finditer(text):
@@ -1382,14 +1413,22 @@ def _parse_csv_blocks(text: str) -> list[tuple[list[str], list[list[str]]]]:
                 hdr_idx += 1
             parsed = parsed[hdr_idx:]
             if len(parsed) >= 3 and len(parsed[0]) >= 2:
-                tables.append((parsed[0], parsed[1:]))
+                tables.append((m.start(), parsed[0], parsed[1:]))
 
-    # Strip fenced regions before scanning for unfenced CSV tables
+    # Mask fenced regions with spaces (preserving character offsets!) before scanning for unfenced CSV tables
     outside = text
     for s, e in reversed(fenced_spans):
-        outside = outside[:s] + "\n" + outside[e:]
+        masked = "".join("\n" if ch == "\n" else " " for ch in outside[s:e])
+        outside = outside[:s] + masked + outside[e:]
 
-    lines = outside.splitlines()
+    raw_lines = outside.splitlines(keepends=True)
+    lines = [ln.rstrip("\r\n") for ln in raw_lines]
+    offsets: list[int] = []
+    cur_off = 0
+    for rln in raw_lines:
+        offsets.append(cur_off)
+        cur_off += len(rln)
+
     i = 0
     while i < len(lines) - 2:
         ln = lines[i].strip()
@@ -1425,11 +1464,16 @@ def _parse_csv_blocks(text: str) -> list[tuple[list[str], list[list[str]]]]:
                     else:
                         num_rows = sum(1 for r in parsed[1:] if any(parse_scaled_number(cell) is not None for cell in r[1:]))
                     if num_rows >= 2:
-                        tables.append(([h.strip("*_` ") for h in parsed[0]], parsed[1:]))
+                        tables.append((offsets[i], [h.strip("*_` ") for h in parsed[0]], parsed[1:]))
                         i = j
                         continue
         i += 1
     return tables
+
+
+def _parse_csv_blocks(text: str) -> list[tuple[list[str], list[list[str]]]]:
+    """Extracts fenced ```csv/```tsv blocks AND unfenced contiguous multi-line CSV tables."""
+    return [(h, r) for _, h, r in _parse_csv_blocks_with_pos(text)]
 
 
 _CURRENCY_HEADER_KEYS = ("arr", "acv", "mrr", "cost", "spend", "expense", "revenue", "price", "budget", "fee", "bookings", "profit", "margin", "amount", "value", "scrap")
@@ -1437,55 +1481,164 @@ _RATE_HEADER_KEYS = ("conv", "rate", "ctr", "retention", "win", "%", "pct", "per
 _VOL_HEADER_KEYS = ("visits", "users", "traffic", "volume", "sessions", "trials", "leads", "count", "n_", "sample", "orders", "tickets", "calls", "cases", "requests", "units", "routes", "claims", "accounts", "shipments", "items")
 
 
-def verify_embedded_tables(text: str) -> list[VerificationCheck]:
+_BENIGN_EMPTY_CELLS = frozenset({"", "-", "--", "—", "–", "n/a", "na", "none", "nil", "tbd"})
+_EXCEL_ERROR_CELL_RE = re.compile(r"^#(?:REF|DIV/0|VALUE|NAME\?|N/A|NUM|NULL)!?$", flags=re.IGNORECASE)
+_PERIOD_TAG_RE = re.compile(
+    r"\b(?:q[1-4]|h[12]|fy\d{2,4}|20\d{2}|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b",
+    flags=re.IGNORECASE,
+)
+_SCENARIO_TAG_RE = re.compile(
+    r"\b(?:budget(?:ed)?|forecast(?:ed)?|plan(?:ned)?|target|actuals?|projected|estimate[ds]?|prior)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _parse_additive_cell(raw_cell: str) -> tuple[float | None, bool, bool]:
+    """
+    Parses a cell inside an additive monetary/count column.
+    Returns `(value, is_hard_error, is_placeholder)`:
+      - Benign blank / `-` / `N/A` placeholders -> `(0.0, False, True)`
+      - Excel formula error tokens (`#REF!`, `#DIV/0!`, etc.) or unparseable text -> `(None, True, False)`
+      - Valid number -> `(float_val, False, False)`
+    """
+    s = (raw_cell or "").strip().strip("*_` ")
+    if not s or s.lower() in _BENIGN_EMPTY_CELLS:
+        return 0.0, False, True
+    if _EXCEL_ERROR_CELL_RE.match(s):
+        return None, True, False
+    val = parse_scaled_number(s)
+    if val is None:
+        return None, True, False
+    return val, False, False
+
+
+def _is_grand_total_label(lbl_low: str) -> bool:
+    return lbl_low in ("total", "sum", "overall", "all", "combined", "grand total")
+
+
+def _is_section_total_label(lbl_low: str) -> bool:
+    return lbl_low.startswith(("total ", "subtotal", "sub-total", "sub total"))
+
+
+def _is_derived_statement_label(lbl_low: str) -> bool:
+    exact = (
+        "gross profit",
+        "gross margin",
+        "operating income",
+        "operating profit",
+        "net income",
+        "net profit",
+        "net loss",
+        "ebitda",
+        "ebit",
+        "contribution margin",
+        "pre-tax income",
+        "income before tax",
+        "earnings before tax",
+    )
+    if lbl_low in exact:
+        return True
+    return lbl_low.startswith(("gross profit", "operating income", "operating profit", "net income", "net profit", "ebitda"))
+
+
+def _extract_table_context_tags(text: str, tbl_pos: int, col_header: str) -> tuple[set[str], set[str]]:
+    """Extracts normalized period tags (Q3/Q4/2025/2026) and scenario tags (budget/actual) for a table."""
+    ctx_parts = [col_header or ""]
+    if 0 <= tbl_pos < len(text):
+        prefix = text[max(0, tbl_pos - 220) : tbl_pos]
+        prev_lines = [ln.strip() for ln in prefix.splitlines() if ln.strip()][-2:]
+        ctx_parts.extend(prev_lines)
+    ctx_str = " ".join(ctx_parts)
+    periods = {m.group(0).lower() for m in _PERIOD_TAG_RE.finditer(ctx_str)}
+    scenarios = set()
+    for m in _SCENARIO_TAG_RE.finditer(ctx_str):
+        tok = m.group(0).lower()
+        if tok.startswith("actual"):
+            scenarios.add("actual")
+        elif tok.startswith("budget"):
+            scenarios.add("budget")
+        elif tok.startswith("forecast"):
+            scenarios.add("forecast")
+        elif tok.startswith("plan"):
+            scenarios.add("plan")
+        elif tok.startswith("estimat"):
+            scenarios.add("estimate")
+        else:
+            scenarios.add(tok)
+    return periods, scenarios
+
+
+def _table_is_truncated(text: str, tbl_pos: int, rows: list[list[str]]) -> bool:
+    """Detects whether an extracted Excel sheet block was truncated at the row cap."""
+    if tbl_pos < 0 or tbl_pos >= len(text):
+        return False
+    # Look forward from tbl_pos for the end of the fenced block or next table header
+    window_end = text.find("\n\nAttached Excel Sheet", tbl_pos + 1)
+    snippet = text[tbl_pos : (window_end if window_end != -1 else min(len(text), tbl_pos + 200_000))]
+    fence_end = snippet.find("\n```", 10)
+    if fence_end != -1:
+        after_fence = snippet[fence_end : fence_end + 220]
+        return "[WARNING: Sheet " in after_fence and "truncated at" in after_fence
+    return False
+
+
+def verify_embedded_tables(text: str, include_legacy_prose_regex: bool = False) -> list[VerificationCheck]:
     """
     Audits embedded Markdown/CSV/TSV tables for:
-      1. Row-sum vs. stated 'Total' row discrepancies (catching hidden accounting/reporting errors).
+      1. Row-sum vs. stated 'Total' (and multi-section P&L/Balance Sheet section totals).
       2. Segment vs. aggregate weighted-average reversals (Simpson's Paradox in raw tabular data).
       3. Row-level Volume x Unit Cost vs. Stated Row Cost (+ cascading product-corrected grand total).
-      4. Cross-table checks against prompt percentage discounts and dollar budget caps.
+      4. Share % mismatches, duplicate line items (preserving credit memos), negative margins,
+         and same-period/same-scenario cross-table reconciliation.
+
+    Unscoped document-wide prose regexes (Check 1b / Check 4) are quarantined behind
+    `include_legacy_prose_regex=True` (OFF by default) to prevent cross-entity wiring.
     """
     checks: list[VerificationCheck] = []
-    raw_tables = _parse_markdown_tables(text) + _parse_csv_blocks(text)
+    raw_tables = _parse_markdown_tables_with_pos(text) + _parse_csv_blocks_with_pos(text)
     if not raw_tables:
         return checks
 
-    # Preserve exact top-to-bottom document order when mixing Markdown and CSV/TSV tables
-    def _tbl_pos(tbl: tuple[list[str], list[list[str]]]) -> int:
-        hdrs, rws = tbl
-        for cand in (hdrs[0] if hdrs else "", rws[0][0] if (rws and rws[0]) else ""):
-            if cand and len(cand) >= 2:
-                idx = text.find(cand)
-                if idx != -1:
-                    return idx
-        return 10**9
+    # Preserve exact top-to-bottom document order using parser character offsets
+    tables = sorted(raw_tables, key=lambda item: item[0])
 
-    tables = sorted(raw_tables, key=_tbl_pos)
+    # Hoist legacy prompt-wide cross-table regex lookups ONLY when explicitly enabled
+    prompt_disc_m = _TABLE_DISC_RE.search(text) if (include_legacy_prose_regex and "%" in text) else None
+    prompt_cap_m = _CAP_RE.search(text) if (include_legacy_prose_regex and "$" in text) else None
+    prompt_hr_burn_m = _HR_BURN_RE.search(text) if (include_legacy_prose_regex and prompt_cap_m and "$" in text) else None
+    cross_table_totals: list[tuple[int, str, float, str, set[str], set[str]]] = []
 
-    # Hoist prompt-wide cross-table regex lookups once outside table/column loops
-    prompt_disc_m = _TABLE_DISC_RE.search(text) if "%" in text else None
-    prompt_cap_m = _CAP_RE.search(text) if "$" in text else None
-    prompt_hr_burn_m = _HR_BURN_RE.search(text) if (prompt_cap_m and "$" in text) else None
-    cross_table_totals: list[tuple[int, str, float, str]] = []
-
-    for t_idx, (headers, rows) in enumerate(tables, start=1):
+    for t_idx, (tbl_pos, headers, rows) in enumerate(tables, start=1):
         if len(rows) < 2:
             continue
 
-        # Identify stated "Total" / "All" / "Combined" row
-        total_row_idx = None
-        for r_idx, r in enumerate(rows):
-            first = (r[0] or "").lower().strip("*_ ")
-            if first in ("total", "sum", "overall", "all", "combined", "grand total") or first.startswith("total "):
-                total_row_idx = r_idx
-                break
+        is_truncated_tbl = _table_is_truncated(text, tbl_pos, rows)
 
-        # Exclude both the grand total row AND any intermediate 'Subtotal' rows to prevent double-counting
-        seg_rows = [
-            r for i, r in enumerate(rows)
-            if i != total_row_idx
-            and not (r[0] or "").lower().strip("*_ ").startswith(("subtotal", "sub-total", "sub total"))
-        ]
+        row_labels_low = [(r[0] or "").lower().strip("*_ ") for r in rows]
+        grand_tot_idxs = [i for i, lbl in enumerate(row_labels_low) if _is_grand_total_label(lbl)]
+        sec_tot_idxs = [i for i, lbl in enumerate(row_labels_low) if _is_section_total_label(lbl)]
+        derived_idxs = [i for i, lbl in enumerate(row_labels_low) if _is_derived_statement_label(lbl)]
+        all_summary_idxs = sorted(set(grand_tot_idxs + sec_tot_idxs + derived_idxs))
+
+        # Detect multi-section financial statements (e.g., P&Ls, Balance Sheets with Total Revenue / Total COGS / Gross Profit)
+        has_rows_after_first_sec = bool(sec_tot_idxs and sec_tot_idxs[0] < len(rows) - 1)
+        is_multi_section = (
+            len(sec_tot_idxs) >= 2
+            or (bool(sec_tot_idxs) and bool(derived_idxs))
+            or (has_rows_after_first_sec and not grand_tot_idxs)
+        )
+
+        # Single-total flat table index (None on multi-section statements so flat grand-sum never runs across sections)
+        total_row_idx: int | None = None
+        if not is_multi_section:
+            if grand_tot_idxs:
+                total_row_idx = grand_tot_idxs[-1]
+            elif sec_tot_idxs:
+                total_row_idx = sec_tot_idxs[-1]
+
+        # Exclude total, subtotal, and derived statement rows from component rows
+        excluded_summary = set(all_summary_idxs)
+        seg_rows = [r for i, r in enumerate(rows) if i not in excluded_summary]
         h_lows = [h.lower() for h in headers]
 
         # Pre-detect columns mixing distinct currencies so raw sum checks never add $ and € 1:1
@@ -1533,9 +1686,13 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                         )
                     )
 
-        # Check 1: Does a stated "Total" row disagree with the exact sum of component rows?
-        if total_row_idx is not None and len(seg_rows) >= 2:
-            tot_row = rows[total_row_idx]
+        def _check_rows_against_total(
+            comp_rows_subset: list[list[str]],
+            tot_row: list[str],
+            section_label: str = "",
+        ) -> None:
+            if len(comp_rows_subset) < 2:
+                return
             for c_idx in range(1, min(len(headers), len(tot_row))):
                 if c_idx in mixed_curr_cols:
                     continue
@@ -1550,26 +1707,59 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                 if "%" in (tot_row[c_idx] or ""):
                     continue
                 stated_tot = parse_scaled_number(tot_row[c_idx])
-                comp_vals = [parse_scaled_number(r[c_idx]) for r in seg_rows if c_idx < len(r)]
-                if stated_tot is not None and comp_vals and all(v is not None for v in comp_vals):
-                    actual_sum = sum(v for v in comp_vals if v is not None)
-                    diff = actual_sum - stated_tot
-                    rel = abs(diff) / max(1.0, abs(actual_sum))
-                    # 0.3% relative threshold catches real accounting errors ($5k on $650k) while ignoring tiny rounding
-                    if rel > 0.003 and abs(diff) > 1.0:
-                        checks.append(
-                            VerificationCheck(
-                                category="TABLE_SUM_MISMATCH",
-                                summary=(
-                                    f"Table {t_idx} column '{headers[c_idx]}': component rows sum to {actual_sum:,.2f}, "
-                                    f"NOT the stated total {stated_tot:,.2f} (discrepancy: {diff:+,.2f})."
-                                ),
-                                details={"table": t_idx, "column": headers[c_idx], "actual_sum": round(actual_sum, 2), "stated_total": round(stated_tot, 2), "diff": round(diff, 2)},
-                            )
+                if stated_tot is None:
+                    continue
+                parsed_entries = [
+                    _parse_additive_cell(r[c_idx] if c_idx < len(r) else "")
+                    for r in comp_rows_subset
+                ]
+                if any(is_err for _, is_err, _ in parsed_entries):
+                    continue
+                real_numeric_cnt = sum(1 for val, _, is_ph in parsed_entries if val is not None and not is_ph)
+                if real_numeric_cnt < 2:
+                    continue
+                actual_sum = sum(val for val, _, _ in parsed_entries if val is not None)
+                diff = actual_sum - stated_tot
+                rel = abs(diff) / max(1.0, abs(actual_sum))
+                # 0.3% relative threshold catches real accounting errors ($5k on $650k) while ignoring tiny rounding
+                if rel > 0.003 and abs(diff) > 1.0:
+                    sec_note = f" ({section_label})" if section_label else ""
+                    checks.append(
+                        VerificationCheck(
+                            category="TABLE_SUM_MISMATCH",
+                            summary=(
+                                f"Table {t_idx} column '{headers[c_idx]}'{sec_note}: component rows sum to {actual_sum:,.2f}, "
+                                f"NOT the stated total {stated_tot:,.2f} (discrepancy: {diff:+,.2f})."
+                            ),
+                            details={
+                                "table": t_idx,
+                                "column": headers[c_idx],
+                                "section": section_label or None,
+                                "actual_sum": round(actual_sum, 2),
+                                "stated_total": round(stated_tot, 2),
+                                "diff": round(diff, 2),
+                            },
                         )
+                    )
 
-        # Check 1b: If table has NO Total row, cross-check prose-claimed totals matching a table column!
-        if total_row_idx is None and len(seg_rows) >= 2:
+        # Check 1: Section-aware P&L/Balance-Sheet sums OR flat table Total row sum
+        if is_multi_section:
+            current_sec_rows: list[list[str]] = []
+            for r_i, r in enumerate(rows):
+                lbl_l = row_labels_low[r_i]
+                if _is_section_total_label(lbl_l) or _is_grand_total_label(lbl_l):
+                    if len(current_sec_rows) >= 2:
+                        _check_rows_against_total(current_sec_rows, r, section_label=(r[0] or "").strip("*_` "))
+                    current_sec_rows = []
+                elif _is_derived_statement_label(lbl_l):
+                    current_sec_rows = []
+                else:
+                    current_sec_rows.append(r)
+        elif total_row_idx is not None and len(seg_rows) >= 2:
+            _check_rows_against_total(seg_rows, rows[total_row_idx])
+
+        # Check 1b (legacy opt-in only): If table has NO Total row, cross-check prose-claimed totals matching a table column
+        if include_legacy_prose_regex and not is_truncated_tbl and not is_multi_section and total_row_idx is None and len(seg_rows) >= 2:
             for c_idx in range(1, len(headers)):
                 if c_idx in mixed_curr_cols:
                     continue
@@ -1783,8 +1973,8 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                         )
                     )
 
-        # Check 4: Cross-table checks against prompt percentage discounts and dollar budget caps
-        if total_row_idx is not None:
+        # Check 4 (legacy opt-in only): Cross-table checks against prompt percentage discounts and dollar budget caps
+        if include_legacy_prose_regex and total_row_idx is not None:
             for c_idx in range(1, len(headers)):
                 if c_idx in mixed_curr_cols:
                     continue
@@ -1967,7 +2157,7 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                     else:
                         seen_rows[key] = (lbl_raw, 1, val_eff)
                 all_col_vals = [parse_scaled_number(r[add_col]) for r in seg_rows if add_col < len(r)]
-                full_col_sum = sum(v for v in all_col_vals if v is not None and v > 0)
+                full_col_sum = sum(v for v in all_col_vals if v is not None)
                 dup_items = [
                     ((cnt - 1) * val_k, orig_lbl, val_k, cnt, eff_v)
                     for (_, val_k, _), (orig_lbl, cnt, eff_v) in seen_rows.items()
@@ -2054,8 +2244,10 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
             # Ensure price & cost are matched at the same unit scale (both unit-level OR both total-level)
             if price_col is not None and cost_col is not None:
                 p_is_tot = "revenue" in h_lows[price_col] or "total" in h_lows[price_col]
+                p_is_unit = "unit" in h_lows[price_col] or "/" in h_lows[price_col] or "per " in h_lows[price_col]
                 c_is_unit = "unit" in h_lows[cost_col] or "/" in h_lows[cost_col] or "per " in h_lows[cost_col]
-                if not (p_is_tot and c_is_unit):
+                c_is_tot = ("cogs" in h_lows[cost_col] and not c_is_unit) or "total" in h_lows[cost_col]
+                if not (p_is_tot and c_is_unit) and not (p_is_unit and c_is_tot):
                     qty_col: int | None = None
                     if not p_is_tot:
                         for q_i in vol_cols:
@@ -2101,7 +2293,7 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                         )
 
         # Record primary additive monetary total for Cross-Table Reconciliation (Check 9)
-        if len(tables) >= 2 and len(seg_rows) >= 2:
+        if len(tables) >= 2 and len(seg_rows) >= 2 and not is_truncated_tbl and not is_multi_section:
             for c_idx in range(len(headers) - 1, 0, -1):
                 if c_idx in mixed_curr_cols:
                     continue
@@ -2116,20 +2308,26 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                 if not fam:
                     continue
                 c_vals_x = [parse_scaled_number(r[c_idx]) for r in seg_rows if c_idx < len(r)]
-                if c_vals_x and len(c_vals_x) == len(seg_rows) and all(v is not None and v >= 0 for v in c_vals_x):
+                if c_vals_x and len(c_vals_x) == len(seg_rows) and all(v is not None for v in c_vals_x):
                     raw_s_x = sum(v for v in c_vals_x if v is not None)
                     best_s_x = dedup_net_by_col.get(c_idx, corrected_totals_by_col.get(c_idx, raw_s_x))
                     if best_s_x >= 1000.0:
-                        cross_table_totals.append((t_idx, headers[c_idx], best_s_x, fam))
+                        p_tags, s_tags = _extract_table_context_tags(text, tbl_pos, headers[c_idx])
+                        cross_table_totals.append((t_idx, headers[c_idx], best_s_x, fam, p_tags, s_tags))
                         break
 
-    # Check 9: Cross-Table Monetary Grand-Total Reconciliation across same-family tables
+    # Check 9: Cross-Table Monetary Grand-Total Reconciliation across same-family, same-period/scenario tables
     if len(cross_table_totals) >= 2:
         for i in range(len(cross_table_totals)):
-            t1, h1, v1, f1 = cross_table_totals[i]
+            t1, h1, v1, f1, p1, s1 = cross_table_totals[i]
             for j in range(i + 1, len(cross_table_totals)):
-                t2, h2, v2, f2 = cross_table_totals[j]
+                t2, h2, v2, f2, p2, s2 = cross_table_totals[j]
                 if f1 != f2 or t1 == t2:
+                    continue
+                # Skip intentional multi-period (Q3 vs Q4, 2025 vs 2026) or Budget vs Actuals comparisons
+                if p1 and p2 and p1.isdisjoint(p2):
+                    continue
+                if s1 and s2 and s1.isdisjoint(s2):
                     continue
                 diff_ct = v1 - v2
                 rel_ct = abs(diff_ct) / max(v1, v2)
@@ -2352,7 +2550,7 @@ def run_deterministic_verifiers(prompt: str, include_legacy_prose_regex: bool = 
     `include_legacy_prose_regex=True` (opt-in only, OFF by default) to prevent
     cross-entity number mixing on unstructured multi-paragraph prose.
     """
-    table_checks = verify_embedded_tables(prompt)
+    table_checks = verify_embedded_tables(prompt, include_legacy_prose_regex=include_legacy_prose_regex)
     if not include_legacy_prose_regex:
         return VerificationReport(checks=table_checks)
 
@@ -2855,6 +3053,19 @@ def verify_output_against_checks(output_text: str, report: VerificationReport | 
                 matched = _has(comp_f, tol_rel=0.04)
                 if not matched and 0.0 < abs(comp_f) < 1.0:
                     matched = _has(comp_f * 100.0, tol_rel=0.04)
+                # Negative deltas (e.g., -13 days remaining) are naturally phrased as "missed by 13 days" / "closed 13 days ago"
+                if not matched and comp_f < 0:
+                    formula_s = str(det.get("formula") or "").lower()
+                    is_delta_metric = (
+                        "date_diff_days" in formula_s
+                        or any(k in met.lower() for k in ("day", "deadline", "notice", "remaining", "delta", "shortfall", "deficit", "variance"))
+                    )
+                    has_neg_phrase = any(
+                        k in out_low
+                        for k in ("ago", "missed", "past", "overdue", "expired", "closed", "lapsed", "behind", "deficit", "shortfall", "negative", "late")
+                    )
+                    if is_delta_metric and has_neg_phrase:
+                        matched = _has(abs(comp_f), tol_rel=0.04)
                 if not matched:
                     claim_note = f" (not claimed {claimed})" if claimed is not None else ""
                     issues.append(

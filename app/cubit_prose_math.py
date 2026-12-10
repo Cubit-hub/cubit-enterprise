@@ -28,12 +28,17 @@ import cubit_verifier as cv
 
 PROSE_MATH_VERSION = "v1.0.0-alpha"
 MAX_PROSE_CALCS = 10
+MAX_PROSE_EXTRACTOR_CHARS = 50_000
 _MAX_FORMULA_LEN = 200
 _MAX_AST_DEPTH = 40
 _MAX_DATE_OFFSET_DAYS = 36500  # ~100 years safety bound
 
 _SAFE_MATH_FUNCS = frozenset({"abs", "round", "min", "max", "sqrt", "ceil", "floor"})
 _SAFE_DATE_FUNCS = frozenset({"date_diff_days", "date_add_days"})
+_STRIPPED_FENCE_LANGS = frozenset({
+    "csv", "tsv", "json", "xml", "html", "sql", "yaml", "yml",
+    "python", "py", "js", "javascript", "ts", "typescript", "sh", "bash", "powershell",
+})
 _BIN_OP_SYMBOLS = {
     ast.Add: "+",
     ast.Sub: "-",
@@ -48,7 +53,7 @@ _UNARY_OP_SYMBOLS = {
     ast.USub: "-",
 }
 
-_FENCED_CODE_RE = re.compile(r"```[^\n]*\n.*?```", flags=re.DOTALL)
+_FENCED_CODE_RE = re.compile(r"```([^\n`]*)\n(.*?)```", flags=re.DOTALL)
 _MD_SEP_CELL_RE = re.compile(r"^:?-{1,}:?$")
 _JSON_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$", flags=re.IGNORECASE | re.DOTALL)
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -101,10 +106,22 @@ class ProseMathExtractionResult:
 
 
 def _strip_structured_tables(text: str) -> str:
-    """Strips fenced blocks, Markdown pipe tables, and bare CSV/TSV/semicolon table blocks."""
+    """
+    Strips structured table/code fenced blocks, Markdown pipe tables, and bare CSV/TSV/semicolon
+    table blocks while preserving plain fenced prose memos (e.g. ``` / ```text / ```markdown).
+    """
     if not text:
         return ""
-    cleaned = _FENCED_CODE_RE.sub("\n", text)
+
+    def _replace_fence(m: re.Match) -> str:
+        lang = (m.group(1) or "").strip().lower()
+        body = m.group(2) or ""
+        if lang in _STRIPPED_FENCE_LANGS:
+            return "\n"
+        # Unlabeled/text fence: keep prose memos intact so quantitative prose inside ```...``` is still verified!
+        return "\n" + body + "\n"
+
+    cleaned = _FENCED_CODE_RE.sub(_replace_fence, text)
     lines = cleaned.splitlines()
     kept: list[str] = []
     i = 0
@@ -195,12 +212,80 @@ def _parse_iso_date_strict(val: Any) -> datetime.date:
 
 def _eval_numeric_ast(node: ast.AST, inputs: dict[str, Any], depth: int = 0) -> float:
     """
-    Validates an AST subtree and translates it into a pure-numeric expression evaluated
-    strictly by `cubit_verifier.safe_eval_math`. Variable lookup occurs strictly at
-    `ast.Name` nodes in value position (never string replacement, never Python `eval()`).
+    Safely evaluates a validated AST numeric expression directly using `cubit_verifier`'s
+    whitelisted operators, functions, and safety bounds (zero `eval()`, no 200-char expanded-string
+    overflow on valid multi-term formulas). Variable lookup occurs strictly at `ast.Name` nodes.
     """
-    expr_str = _ast_to_safe_numeric_expr(node, inputs, depth)
-    return cv.safe_eval_math(expr_str)
+    if depth > _MAX_AST_DEPTH:
+        raise ValueError("Expression nesting exceeds safety bound.")
+    if isinstance(node, ast.Expression):
+        return _eval_numeric_ast(node.body, inputs, depth + 1)
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            val = float(node.value)
+            if not math.isfinite(val):
+                raise ValueError("Non-finite numeric constant.")
+            return val
+        raise ValueError(f"Unsupported constant type in numeric expression: {type(node.value).__name__}")
+    if isinstance(node, ast.Name):
+        var_name = node.id
+        if var_name not in inputs:
+            raise ValueError(f"Unknown variable: {var_name}")
+        raw_val = inputs[var_name]
+        if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)):
+            raise ValueError(f"Variable '{var_name}' is not a numeric value.")
+        val = float(raw_val)
+        if not math.isfinite(val):
+            raise ValueError(f"Variable '{var_name}' is non-finite.")
+        return val
+    if isinstance(node, ast.UnaryOp) and type(node.op) in cv._UNARY_OPS:
+        val = float(cv._UNARY_OPS[type(node.op)](_eval_numeric_ast(node.operand, inputs, depth + 1)))
+        if not math.isfinite(val):
+            raise ValueError("Non-finite unary calculation result.")
+        return val
+    if isinstance(node, ast.BinOp) and type(node.op) in cv._BIN_OPS:
+        left = _eval_numeric_ast(node.left, inputs, depth + 1)
+        right = _eval_numeric_ast(node.right, inputs, depth + 1)
+        if isinstance(node.op, ast.Pow):
+            if abs(right) > 20 or abs(left) > 1e9:
+                raise ValueError("Exponent or base exceeds safety bound.")
+            if left < 0 and not right.is_integer():
+                raise ValueError("Negative base with non-integer exponent produces complex result.")
+        if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and right == 0:
+            raise ZeroDivisionError("Division by zero.")
+        try:
+            raw_res = cv._BIN_OPS[type(node.op)](left, right)
+        except OverflowError as exc:
+            raise ValueError("Arithmetic overflow.") from exc
+        if isinstance(raw_res, complex):
+            raise ValueError("Complex numeric results are not supported.")
+        res_f = float(raw_res)
+        if not math.isfinite(res_f):
+            raise ValueError("Non-finite intermediate calculation result.")
+        return res_f
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        if node.keywords:
+            raise ValueError("Keyword arguments are not permitted in prose formulas.")
+        fname = node.func.id
+        if fname == "date_diff_days":
+            if len(node.args) != 2:
+                raise ValueError("date_diff_days() requires exactly 2 positional arguments.")
+            start_d = _resolve_date_ast(node.args[0], inputs, depth + 1)
+            end_d = _resolve_date_ast(node.args[1], inputs, depth + 1)
+            return float((end_d - start_d).days)
+        if fname in _SAFE_MATH_FUNCS and fname in cv._SAFE_FUNCS:
+            arg_vals = [_eval_numeric_ast(a, inputs, depth + 1) for a in node.args]
+            if fname == "round" and len(arg_vals) == 2:
+                res_f = float(round(arg_vals[0], int(arg_vals[1])))
+            elif fname == "sqrt" and (len(arg_vals) != 1 or arg_vals[0] < 0):
+                raise ValueError("sqrt() requires a single non-negative argument.")
+            else:
+                res_f = float(cv._SAFE_FUNCS[fname](*arg_vals))
+            if not math.isfinite(res_f):
+                raise ValueError("Non-finite function result.")
+            return res_f
+        raise ValueError(f"Disallowed function call: {fname}")
+    raise ValueError(f"Disallowed AST node: {type(node).__name__}")
 
 
 def _resolve_date_ast(node: ast.AST, inputs: dict[str, Any], depth: int = 0) -> datetime.date:
@@ -313,7 +398,7 @@ def _strip_json_fences(raw: str) -> str:
     return s
 
 
-def _normalize_inputs(raw_inputs: Any) -> dict[str, Any] | None:
+def _normalize_inputs(raw_inputs: Any, formula: str = "") -> dict[str, Any] | None:
     if not isinstance(raw_inputs, dict):
         return None
     cleaned: dict[str, Any] = {}
@@ -332,9 +417,13 @@ def _normalize_inputs(raw_inputs: Any) -> dict[str, Any] | None:
             if _ISO_DATE_RE.match(sv):
                 cleaned[k] = sv
             else:
+                is_pct_str = sv.endswith("%")
                 parsed_n = cv.parse_scaled_number(sv)
                 if parsed_n is None:
                     return None
+                # Convert string percentages like "75%" to decimal ratio 0.75 unless the formula already divides by 100
+                if is_pct_str and not re.search(rf"\b{re.escape(k)}\s*/\s*100(?:\.0*)?\b", formula or ""):
+                    parsed_n = parsed_n / 100.0
                 cleaned[k] = parsed_n
         else:
             return None
@@ -405,7 +494,7 @@ def evaluate_prose_calculations(
         if not entity or not metric or not isinstance(formula, str) or not formula.strip():
             continue
 
-        inputs = _normalize_inputs(spec.get("inputs"))
+        inputs = _normalize_inputs(spec.get("inputs"), formula=formula)
         if inputs is None:
             continue
 
@@ -420,7 +509,9 @@ def evaluate_prose_calculations(
         seen_keys.add(dedup_key)
 
         is_date_result = isinstance(computed, str)
-        claimed = _parse_claimed_value(spec.get("claimed_value"), expect_date=is_date_result)
+        raw_claimed = spec.get("claimed_value")
+        raw_claimed_is_pct = isinstance(raw_claimed, str) and "%" in raw_claimed
+        claimed = _parse_claimed_value(raw_claimed, expect_date=is_date_result)
         has_discrepancy = False
         delta: float | int | None = None
 
@@ -431,9 +522,15 @@ def evaluate_prose_calculations(
                 delta = (d_comp - d_claim).days
                 has_discrepancy = (d_comp != d_claim)
             elif not is_date_result and isinstance(computed, (int, float)) and isinstance(claimed, (int, float)):
-                tol = max(0.01, abs(float(computed)) * 0.015)
-                delta = round(float(computed) - float(claimed), 4)
-                has_discrepancy = abs(float(computed) - float(claimed)) > tol
+                comp_cmp = float(computed)
+                claim_cmp = float(claimed)
+                # Harmonize ratio-vs-percentage scale (e.g. computed 0.3333 vs claimed "33.3%")
+                if raw_claimed_is_pct and 0.0 < abs(comp_cmp) <= 1.0 and abs(claim_cmp) > 1.0:
+                    comp_cmp = comp_cmp * 100.0
+                    computed = comp_cmp
+                tol = max(0.01, abs(comp_cmp) * 0.015)
+                delta = round(comp_cmp - claim_cmp, 4)
+                has_discrepancy = abs(comp_cmp - claim_cmp) > tol
 
         comp_display = computed if is_date_result else _fmt_number(float(computed))
         if has_discrepancy:
@@ -512,6 +609,8 @@ def extract_prose_calculations(
     prose_text = _strip_structured_tables(text).strip()
     if not prose_text:
         return ProseMathExtractionResult(specs=[], skipped=True)
+    if len(prose_text) > MAX_PROSE_EXTRACTOR_CHARS:
+        prose_text = prose_text[:MAX_PROSE_EXTRACTOR_CHARS]
 
     if generate_fn is None:
         import Cubit as cubit

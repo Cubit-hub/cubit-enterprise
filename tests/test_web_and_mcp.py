@@ -376,6 +376,43 @@ class TestCubitWebAppIntegrationAndSecurity(unittest.TestCase):
         self.assertEqual(st_many, 400)
         self.assertIn("too many uploaded files", data_many["error"].lower())
 
+    def test_web_audit_surfaces_prose_calc_checks_and_avoids_duplicate_noncompliant_display(self) -> None:
+        prose_chk_dict = {
+            "category": "PROSE_CALC",
+            "summary": "Product Alpha — Gross Margin: `((price - cost) / price) * 100` = 33.33 (DISCREPANCY: computed 33.33, NOT stated 50)",
+            "details": {"entity": "Product Alpha", "computed_value": 33.33, "has_discrepancy": True},
+        }
+        fake_res = cubit.RoutedExecutionResult(
+            text="Plain unformatted report noting true gross margin is 33.33%, not 50%.",
+            mode="audit",
+            model_used="gemini-3.8-flash",
+            model_tier_used="fast",
+            usage={"prompt": 200, "completion": 60, "thoughts": 0, "cached": 0, "total": 260},
+            total_tokens=260,
+            latency_ms=320,
+            pack_used="builder",
+            verifier_checks=["PROSE_CALC"],
+            verifier_report_checks=[prose_chk_dict],
+        )
+        with (
+            mock.patch.object(cubit, "get_api_key", return_value="mock-key"),
+            mock.patch.object(cubit, "run_cubit_routed", return_value=fake_res),
+        ):
+            st, data = self._post_json(
+                "/api/audit",
+                {
+                    "prompt": "Product Alpha sells at $180 with $120 unit cost, claiming 50% margin.",
+                    "mode": "audit",
+                    "tier": "fast",
+                    "pack": "builder",
+                },
+            )
+        self.assertEqual(st, 200)
+        self.assertEqual([c["category"] for c in data["checks"]], ["PROSE_CALC"])
+        # Non-compliant output appears once in answer, not duplicated into work
+        self.assertEqual(data["answer"], fake_res.text)
+        self.assertEqual(data["work"], "")
+
 
 class TestCubitMcpServerSandboxing(unittest.TestCase):
     def setUp(self) -> None:

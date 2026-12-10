@@ -579,7 +579,6 @@ def handle_audit_payload(payload: dict, api_key: str | None = None) -> dict:
     req_mode = str(payload.get("mode") or "auto").lower().strip()
     eff_key = api_key if api_key is not None else cubit.get_api_key()
     mode = req_mode if req_mode in cubit.VALID_MODES else (cubit.heuristic_route(combined) or cubit.classify_with_model(eff_key, combined))
-    rep = cv.run_deterministic_verifiers(combined)
     res = cubit.run_cubit_routed(
         api_key=eff_key,
         mode=mode,
@@ -588,7 +587,16 @@ def handle_audit_payload(payload: dict, api_key: str | None = None) -> dict:
         tier=tier,
         pack=pack,
     )
+    # Surface ALL checks executed during routing (both structured-table checks AND PROSE_CALC checks)
+    routed_checks = getattr(res, "verifier_report_checks", None)
+    if isinstance(routed_checks, list) and routed_checks:
+        checks_out = routed_checks
+    else:
+        rep = cv.run_deterministic_verifiers(combined)
+        checks_out = [{"category": c.category, "summary": c.summary, "details": c.details} for c in rep.checks]
+
     parsed = parse_cubit_response(res.text) if mode in ("audit", "resolve") else None
+    is_compliant = bool(parsed and parsed.compliant_format)
     return {
         "mode": mode,
         "pack": pack,
@@ -597,9 +605,9 @@ def handle_audit_payload(payload: dict, api_key: str | None = None) -> dict:
         "latency_ms": res.latency_ms,
         "total_tokens": res.total_tokens,
         "est_cost_usd": _estimate_result_cost(res),
-        "checks": [{"category": c.category, "summary": c.summary, "details": c.details} for c in rep.checks],
-        "answer": parsed.answer if (parsed and parsed.compliant_format) else "",
-        "work": parsed.work if (parsed and parsed.compliant_format) else res.text,
+        "checks": checks_out,
+        "answer": parsed.answer if is_compliant else res.text,
+        "work": parsed.work if is_compliant else "",
         "output": res.text,
     }
 

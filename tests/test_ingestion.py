@@ -337,6 +337,67 @@ class TestExcelIngestion(unittest.TestCase):
             m_load.assert_not_called()
         self.assertIn("ZIP-bomb", str(ctx_dat_bomb.exception))
 
+    def test_messy_excel_indented_col_b_two_col_banner_hidden_sheet_backticks_and_namespaced_formula(self) -> None:
+        import cubit_verifier as cv
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Final_AP"
+        # Column A completely blank (indented report starting in Column B) + 2-column metadata banners
+        ws["B1"] = "Company:"
+        ws["C1"] = "ACME Corp"
+        ws["B2"] = "Period:"
+        ws["C2"] = "Q4 2026"
+        ws["B3"] = "Vendor"
+        ws["C3"] = "Amount"
+        ws["B4"] = "Alpha ```Note``` LLC"
+        ws["C4"] = 10000
+        ws["C4"].number_format = "$#,##0.00"
+        ws["B5"] = "Beta Labs"
+        ws["C5"] = 15000
+        ws["C5"].number_format = "$#,##0.00"
+        ws["B6"] = "Total"
+        ws["C6"] = 99999
+        ws["C6"].number_format = "$#,##0.00"
+
+        # Hidden draft sheet that should be skipped so it never pollutes verification
+        ws_draft = wb.create_sheet(title="Draft_Scratchpad")
+        ws_draft.sheet_state = "hidden"
+        ws_draft.append(["Vendor", "Amount"])
+        ws_draft.append(["OldDraft", 500000])
+        ws_draft.append(["Total", 500000])
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        wb.close()
+
+        extracted = ingestion.extract_xlsx_as_csv_blocks(buf.getvalue(), filename="messy_ap.xlsx")
+        self.assertIn("Company: ACME Corp", extracted)
+        self.assertIn("Period: Q4 2026", extracted)
+        self.assertIn("Skipped 1 hidden sheet(s)", extracted)
+        self.assertNotIn("[Draft_Scratchpad]", extracted)
+        self.assertNotIn("OldDraft", extracted)
+
+        # Verifier must see the table cleanly despite Column B indent, 2-col banners, and triple backticks in cell
+        rep = cv.run_deterministic_verifiers(extracted)
+        sum_hits = [c for c in rep.checks if c.category == "TABLE_SUM_MISMATCH"]
+        self.assertEqual(len(sum_hits), 1)
+        self.assertAlmostEqual(sum_hits[0].details["actual_sum"], 25000.0, places=2)
+        self.assertAlmostEqual(sum_hits[0].details["stated_total"], 99999.0, places=2)
+
+        # Namespaced OOXML formula (<x:c><x:f>...</x:f></x:c>) must be detected by preflight
+        ns_buf = io.BytesIO()
+        with zipfile.ZipFile(ns_buf, "w") as zf:
+            zf.writestr(
+                "xl/worksheets/sheet1.xml",
+                '<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<x:sheetData><x:row r="1"><x:c r="A1"><x:f>SUM(B1:B2)</x:f></x:c></x:row></x:sheetData>'
+                "</x:worksheet>",
+            )
+        pf = ingestion._preflight_xlsx_archive(ns_buf.getvalue(), filename="namespaced.xlsx")
+        self.assertTrue(pf["has_uncached_formulas"])
+        self.assertEqual(pf["uncached_formula_count"], 1)
+
 
 class TestPdfIngestionAndEndToEnd(unittest.TestCase):
     def setUp(self) -> None:
@@ -562,6 +623,26 @@ class TestPdfIngestionAndEndToEnd(unittest.TestCase):
             big_csv.write_text("A,B\n" + ("1,2\n" * 500), encoding="utf-8")
             out_csv = ingestion.load_attached_files([str(big_csv)], allowed_root=root, max_bytes_per_file=64)
             self.assertIn("truncated at 64 bytes", out_csv)
+
+    def test_owner_password_only_pdf_unlocked_and_page_number_scanned_pdf_warned(self) -> None:
+        # 1. Owner-password-only PDF (empty user password, print/edit restriction only) unlocks cleanly
+        base_pdf = _build_minimal_pdf_bytes([["Invoice #404: Total due $12,500 on Net 30 terms."]])
+        reader_in = pypdf.PdfReader(io.BytesIO(base_pdf))
+        writer = pypdf.PdfWriter()
+        for page in reader_in.pages:
+            writer.add_page(page)
+        writer.encrypt(user_password="", owner_password="owner_only_lock", algorithm="RC4-128")
+        owner_buf = io.BytesIO()
+        writer.write(owner_buf)
+
+        out_unlocked = ingestion.extract_pdf_text_blocks(owner_buf.getvalue(), filename="owner_locked.pdf")
+        self.assertIn("Invoice #404", out_unlocked)
+        self.assertNotIn("scanned or image-only", out_unlocked)
+
+        # 2. Multi-page scanned PDF containing only page numbers ("1".."5") still emits scanned warning
+        page_num_pdf = _build_minimal_pdf_bytes([["1"], ["2"], ["3"], ["4"], ["5"]])
+        out_scanned = ingestion.extract_pdf_text_blocks(page_num_pdf, filename="scanned_pages.pdf")
+        self.assertIn("[WARNING: PDF appears scanned or image-only; no selectable text extracted]", out_scanned)
 
 
 if __name__ == "__main__":

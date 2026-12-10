@@ -439,6 +439,7 @@ class RoutedExecutionResult:
     cached_tokens: int = 0
     frontier_budget_capped: bool = False
     verifier_checks: list[str] = field(default_factory=list)
+    verifier_report_checks: list[dict] = field(default_factory=list)
     precedents_used: list[str] = field(default_factory=list)
     verifier_post_issues: list[str] = field(default_factory=list)
 
@@ -1723,6 +1724,14 @@ def run_cubit_routed(
                 base_checks = list(vrep.checks) if vrep is not None else []
                 vrep = cubit_verifier.VerificationReport(checks=base_checks + list(prose_checks))
 
+    def _serialize_vrep_checks() -> list[dict]:
+        if vrep is None or not getattr(vrep, "checks", None):
+            return []
+        return [
+            {"category": c.category, "summary": c.summary, "details": c.details}
+            for c in vrep.checks
+        ]
+
     def _check_post_verifier(text_to_check: str) -> list[str]:
         if enable_verifier and cubit_verifier is not None and vrep is not None and vrep.has_findings:
             return cubit_verifier.verify_output_against_checks(text_to_check, vrep)
@@ -1867,6 +1876,7 @@ def run_cubit_routed(
             cached_tokens=total_usage.get("cached", 0),
             frontier_budget_capped=budget_capped,
             verifier_checks=verifier_cats,
+            verifier_report_checks=_serialize_vrep_checks(),
             precedents_used=precedent_ids,
             verifier_post_issues=post_ver_issues,
         )
@@ -1938,6 +1948,7 @@ def run_cubit_routed(
                 cached_tokens=total_usage.get("cached", 0),
                 frontier_budget_capped=False,
                 verifier_checks=verifier_cats,
+                verifier_report_checks=_serialize_vrep_checks(),
                 precedents_used=precedent_ids,
                 verifier_post_issues=post_ver_issues,
             )
@@ -2088,6 +2099,7 @@ def run_cubit_routed(
         cached_tokens=total_usage.get("cached", 0),
         frontier_budget_capped=frontier_budget_capped,
         verifier_checks=verifier_cats,
+        verifier_report_checks=_serialize_vrep_checks(),
         precedents_used=precedent_ids,
         verifier_post_issues=post_ver_issues,
     )
