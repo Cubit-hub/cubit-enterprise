@@ -9,7 +9,8 @@ Zero third-party dependencies (Python stdlib only).
 import re
 from dataclasses import dataclass
 
-OUTPUT_VERSION = "v1.0.0-alpha"
+CUBIT_VERSION = "v1.0.0-alpha"
+OUTPUT_VERSION = CUBIT_VERSION
 
 ANSWER_MARKER = "===ANSWER==="
 WORK_MARKER = "===WORK==="

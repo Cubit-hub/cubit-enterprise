@@ -1,6 +1,6 @@
 # Cubit Enterprise (`v1.0.0-alpha`)
 
-Cubit is a lightweight pure-Python neuro-symbolic pre-check and decision-support utility. It pairs deterministic Python math, table, date, and contract-clause verification (`$0` offline) with structured LLM reasoning (`audit`, `resolve`, `concord`, and `matrix` modes).
+Cubit is a lightweight pure-Python neuro-symbolic pre-check and decision-support utility. It pairs `$0` deterministic Python verification on structured tables (Excel `.xlsx`, CSV, TSV, Markdown tables) and entity-bound prose calculation (`LLM extract -> safe Python compute -> synthesis`) with structured LLM reasoning (`audit`, `resolve`, `concord`, and `matrix` modes).
 
 ## Setup (`.venv` + Pure-Python Dependencies)
 
@@ -14,9 +14,10 @@ Installs pure-Python `openpyxl` (Excel `.xlsx`) and `pypdf` (PDF `.pdf`) with no
 
 - `app/` — Core runtime:
   - `Cubit.py` — CLI, interactive REPL, hybrid routing, and specialist pipeline
-  - `cubit_ingestion.py` — Hardened Excel (`.xlsx`), PDF (`.pdf`), and CSV/TSV/text file loader (`openpyxl` + `pypdf`)
-  - `cubit_verifier.py` — `$0` deterministic math, table, calendar, staffing, and contract-clause verifier
-  - `cubit_output.py` — Answer-First (`===ANSWER===` / `===WORK===`) parser, format gate, and blind-judge normalizer
+  - `cubit_ingestion.py` — Hardened Excel (`.xlsx`), PDF (`.pdf`), and CSV/TSV/text file loader (`openpyxl` + `pypdf`) with path sandboxing and XXE/ZIP-bomb preflight
+  - `cubit_verifier.py` — `$0` deterministic Python verifier for structured tables (section-aware P&Ls, column sums, row products, duplicates with credit memos, mixed currencies, negative margins, weighted averages, Simpson's Paradox)
+  - `cubit_prose_math.py` — Entity-bound prose calculation pipeline (`LLM extract -> safe AST compute -> synthesis`) with calendar-date helpers
+  - `cubit_output.py` — Single source of truth for `CUBIT_VERSION`, Answer-First (`===ANSWER===` / `===WORK===`) parser, format gate, and blind-judge normalizer
   - `cubit_memory.py` — Selective episodic precedent retriever
   - `cubit_web_app.py` — Local in-memory browser Pre-Check Desk (HTTP + OWASP/CSP headers + rate limiter)
   - `cubit_mcp_server.py` — Local stdio JSON-RPC 2.0 MCP server (with path sandboxing)

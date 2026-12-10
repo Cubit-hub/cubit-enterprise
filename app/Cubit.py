@@ -35,6 +35,7 @@ if str(APP_DIR) not in sys.path:
 
 from cubit_output import (
     ANSWER_MARKER,
+    CUBIT_VERSION,
     WORK_MARKER,
     build_answer_first_instruction,
     build_repair_prompt,
@@ -63,7 +64,6 @@ import cubit_ingestion
 # ---------------------------------------------------------------------------
 # Project Paths, Packs Directory & Configurable Tier Constants
 # ---------------------------------------------------------------------------
-CUBIT_VERSION = "v1.0.0-alpha"
 PROJECT_ROOT = APP_DIR.parent
 PACKS_DIR = PROJECT_ROOT / "packs"
 DEFAULT_PACK = os.environ.get("CUBIT_PACK", "enterprise").strip() or "enterprise"

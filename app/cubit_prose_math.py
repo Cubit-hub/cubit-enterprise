@@ -24,9 +24,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from cubit_output import CUBIT_VERSION as PROSE_MATH_VERSION
 import cubit_verifier as cv
 
-PROSE_MATH_VERSION = "v1.0.0-alpha"
 MAX_PROSE_CALCS = 10
 MAX_PROSE_EXTRACTOR_CHARS = 50_000
 _MAX_FORMULA_LEN = 200

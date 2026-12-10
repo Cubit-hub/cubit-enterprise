@@ -50,11 +50,13 @@ import run_promptfoo as rp
 
 class TestDecouplingAndVersioning(unittest.TestCase):
     def test_unified_version_across_core_modules(self) -> None:
-        self.assertEqual(cubit.CUBIT_VERSION, "v1.0.0-alpha")
-        self.assertEqual(co.OUTPUT_VERSION, "v1.0.0-alpha")
-        self.assertEqual(cm.MEMORY_VERSION, "v1.0.0-alpha")
-        self.assertEqual(web.WEB_APP_VERSION, "v1.0.0-alpha")
-        self.assertEqual(mcp.SERVER_INFO["version"], "v1.0.0-alpha")
+        self.assertEqual(co.CUBIT_VERSION, "v1.0.0-alpha")
+        self.assertEqual(cubit.CUBIT_VERSION, co.CUBIT_VERSION)
+        self.assertEqual(co.OUTPUT_VERSION, co.CUBIT_VERSION)
+        self.assertEqual(cm.MEMORY_VERSION, co.CUBIT_VERSION)
+        self.assertEqual(cv.VERIFIER_VERSION, co.CUBIT_VERSION)
+        self.assertEqual(web.WEB_APP_VERSION, co.CUBIT_VERSION)
+        self.assertEqual(mcp.SERVER_INFO["version"], co.CUBIT_VERSION)
         self.assertIn("v1.0.0-alpha", cv.__doc__ or "")
 
     def test_default_pack_is_enterprise_and_personal_and_scholar_removed(self) -> None:
@@ -352,38 +354,27 @@ class TestDeterministicVerifiersAndHardening(unittest.TestCase):
         self.assertEqual(len(ct_c), 1)
         self.assertAlmostEqual(ct_c[0].details["diff"], 30000.0, places=2)
 
-        # Legacy unscoped prose regexes are OFF by default (opt-in only via include_legacy_prose_regex=True)
+        # Unstructured prose triggers zero deterministic table checks (handled by entity-bound prose math instead)
         stacked_prose = "Procurement offers 20% + 15% + 10% stacked discounts totaling 45% off list price."
         self.assertEqual(cv.run_deterministic_verifiers(stacked_prose).checks, [])
-        rep_st = cv.run_deterministic_verifiers(stacked_prose, include_legacy_prose_regex=True)
-        st_c = [c for c in rep_st.checks if c.category == "STACKED_PERCENT_TRAP"]
-        self.assertEqual(len(st_c), 1)
-        self.assertAlmostEqual(st_c[0].details["true_effective_pct"], 38.8, places=1)
 
-    def test_non_financial_verifiers_notice_staffing_and_clause_conflicts(self) -> None:
+    def test_non_financial_prose_produces_zero_unscoped_regex_checks(self) -> None:
         p_not = "Today is 2026-04-15. Our vendor MSA auto-renews on 2026-06-01 and requires 60 days' prior written notice to cancel."
         self.assertEqual(cv.run_deterministic_verifiers(p_not).checks, [])
-        rep_not = cv.run_deterministic_verifiers(p_not, include_legacy_prose_regex=True)
-        nc = [c for c in rep_not.checks if c.category == "CONTRACT_NOTICE_WINDOW_CHECK"]
-        self.assertEqual(len(nc), 1)
-        self.assertTrue(nc[0].details["missed"])
-        self.assertEqual(nc[0].details["deadline_date"], "2026-04-02")
 
         p_stf = "We have 8 nurses working maximum 40 hours/week to maintain 24/7 ICU coverage with at least 2 nurses on duty at all times."
         self.assertEqual(cv.run_deterministic_verifiers(p_stf).checks, [])
-        rep_stf = cv.run_deterministic_verifiers(p_stf, include_legacy_prose_regex=True)
-        sc = [c for c in rep_stf.checks if c.category == "STAFFING_SHIFT_COVERAGE_CHECK"]
-        self.assertEqual(len(sc), 1)
-        self.assertEqual(sc[0].details["min_headcount"], 9)
 
         p_cd = (
             "MSA Section 4: Payment terms are Net 30, breach notification within 24 hours, and 99.95% monthly uptime SLA.\n"
             "Order Form Exhibit B: Payment terms are Net 90, breach notification within 72 hours, and 99.9% monthly uptime SLA."
         )
         self.assertEqual(cv.run_deterministic_verifiers(p_cd).checks, [])
-        rep_cd = cv.run_deterministic_verifiers(p_cd, include_legacy_prose_regex=True)
-        attrs = {c.details["attribute"] for c in rep_cd.checks if c.category == "CROSS_DOC_CONFLICT_CHECK"}
-        self.assertTrue({"payment terms", "breach notification window", "uptime SLA"}.issubset(attrs))
+        # Legacy unscoped prose-regex functions have been permanently pruned
+        self.assertFalse(hasattr(cv, "verify_base_rate_ppv"))
+        self.assertFalse(hasattr(cv, "verify_rate_and_budget_caps"))
+        self.assertFalse(hasattr(cv, "verify_timeline_deadlines"))
+        self.assertFalse(hasattr(cv, "verify_non_financial_constraints"))
 
     def test_v631_european_decimals_semicolon_csv_and_quickbooks_banner_xlsx(self) -> None:
         self.assertAlmostEqual(cv.parse_scaled_number("€14.820,40"), 14820.40, places=2)
@@ -510,6 +501,34 @@ class TestPrecedentMemoryAndEvalHarness(unittest.TestCase):
         self.assertEqual(rp.sanitize_out_tag("Q4: Audit / Run*"), "Q4_Audit_Run")
         self.assertTrue(cubit_prov._as_bool("true"))
         self.assertFalse(cubit_prov._as_bool("false"))
+
+        # Judge provider defaults to MODEL_FRONTIER (not flash-lite) per GEMINI.md Rule 6
+        fake_judge_gen = cubit.GenerationResult(
+            text='{"pass": true, "score": 1.0}',
+            model_used=cubit.MODEL_FRONTIER,
+            usage={"prompt": 50, "completion": 10, "thoughts": 0, "cached": 0, "total": 60},
+        )
+        with (
+            mock.patch.object(cubit, "get_api_key", return_value="mock-key"),
+            mock.patch.object(cubit, "generate_content_detailed", return_value=fake_judge_gen) as m_jgen,
+        ):
+            j_res = judge_prov.call_api('Return JSON {"pass": true}', {"config": {}}, {})
+        self.assertEqual(m_jgen.call_args.kwargs["model"], cubit.MODEL_FRONTIER)
+        self.assertEqual(j_res["metadata"]["judge_model_used"], cubit.MODEL_FRONTIER)
+
+        # cubit_provider exposes and forwards enable_prose_math
+        fake_routed = cubit.RoutedExecutionResult(
+            text="===ANSWER===\nOK\n===WORK===\n- Done",
+            mode="audit",
+            model_used="gemini-3.8-flash",
+            model_tier_used="fast",
+        )
+        with (
+            mock.patch.object(cubit, "get_api_key", return_value="mock-key"),
+            mock.patch.object(cubit, "run_cubit_routed", return_value=fake_routed) as m_rout,
+        ):
+            cubit_prov.call_api("Audit this.", {"config": {"mode": "audit", "enable_prose_math": False}}, {})
+        self.assertFalse(m_rout.call_args.kwargs["enable_prose_math"])
 
         # MCP protocol handshake & offline tools
         r_init = mcp.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})

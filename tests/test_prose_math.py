@@ -43,12 +43,6 @@ class TestAntiCrossWiringAndProseMath(unittest.TestCase):
         default_rep = cv.run_deterministic_verifiers(memo)
         self.assertEqual(default_rep.checks, [])
 
-        # Confirm quarantined legacy regex WOULD have cross-wired Division A's 40% GM into Division B (30.0 mo)
-        legacy_rep = cv.run_deterministic_verifiers(memo, include_legacy_prose_regex=True)
-        legacy_cac = [c for c in legacy_rep.checks if c.category == "CAC_PAYBACK"]
-        self.assertEqual(len(legacy_cac), 1)
-        self.assertAlmostEqual(legacy_cac[0].details["true_payback_mo"], 30.0, places=1)
-
         # 2. Entity-bound prose math with mocked JSON extraction computes Division B's exact 16.0 months
         mock_json = json.dumps([
             {

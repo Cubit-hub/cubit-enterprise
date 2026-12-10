@@ -71,6 +71,10 @@ def call_api(prompt: str, options: dict, context: dict) -> dict:
             test_vars.get("enable_precedents") if "enable_precedents" in test_vars else config.get("enable_precedents"),
             default=True,
         )
+        enable_prose_math = _as_bool(
+            test_vars.get("enable_prose_math") if "enable_prose_math" in test_vars else config.get("enable_prose_math"),
+            default=True,
+        )
 
         api_key = cubit.get_api_key()
 
@@ -157,6 +161,7 @@ def call_api(prompt: str, options: dict, context: dict) -> dict:
             thinking_budget=thinking_budget,
             enable_verifier=enable_verifier,
             enable_precedents=enable_precedents,
+            enable_prose_math=enable_prose_math,
         )
 
         th_tok = res.usage.get("thoughts", 0)

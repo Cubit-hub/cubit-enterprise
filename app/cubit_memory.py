@@ -18,7 +18,7 @@ import re
 import threading
 import time
 
-MEMORY_VERSION = "v1.0.0-alpha"
+from cubit_output import CUBIT_VERSION as MEMORY_VERSION
 
 _WORD_RE = re.compile(r"[a-z]{3,}")
 _STEM_RE = re.compile(r"(?:ation|ition|ment|ness|ing|ies|ied|ers|est|ion|ity|ous|ive|ed|es|ly|s)$")

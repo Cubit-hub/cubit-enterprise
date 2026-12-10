@@ -64,7 +64,7 @@ def _strip_json_fences(text: str) -> str:
 def call_api(prompt: str, options: dict, context: dict) -> dict:
     try:
         config = (options or {}).get("config", {})
-        model = config.get("model") or cubit.MODEL_ROUTER
+        model = config.get("model") or cubit.MODEL_FRONTIER
         temperature = float(config.get("temperature", 0.0))
         allow_fallback = _as_bool(config.get("allow_fallback"), default=True)
         blind_normalize = _as_bool(config.get("blind_normalize"), default=True)

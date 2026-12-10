@@ -299,37 +299,7 @@ const FRIENDLY_LABELS = {
   TABLE_WEIGHTED_AVG_MISMATCH: "Misleading Unweighted Average",
   TABLE_NEGATIVE_MARGIN_ROWS: "Items Priced Below Cost (Losing Money)",
   CROSS_TABLE_TOTAL_MISMATCH: "Two Tables Disagree on Total",
-  SIMPSONS_PARADOX_TABLE: "Hidden Decline Masked by Mix Shift (Simpson's Paradox)",
-  CAP_HEADROOM: "Budget Cap / Remaining Headroom Check",
-  BURN_CLOCK: "Hours Remaining Before Budget Cap Breaches",
-  COVENANT_RUNWAY: "Cash Runway Before Lender Covenant Breach",
-  CASH_RUNWAY: "Total Cash Runway Check",
-  TARGET_INFLOW_GAP: "Cash Offer Falls Short of Target",
-  PERCENT_BASE_EXPOSURE: "Direct Dollar Impact of Percentage Clause",
-  TABLE_PERCENT_EXPOSURE: "Portfolio-Wide Dollar Exposure",
-  DAILY_MONTHLY_BURN: "Daily Spend Exceeds Monthly Budget",
-  UNIT_COST_CEILING: "Maximum Sustainable Cost Per Unit",
-  CONTRACT_MONTHLY_RATE: "Implied Monthly & Annual Fixed Obligation",
-  SLA_DOWNTIME_BUDGET: "Allowed Monthly Downtime Under SLA",
-  BAYES_BASE_RATE: "False-Alarm Rate Trap (Low Base Rate)",
-  AB_MULTIPLE_COMPARISONS: "Unproven A/B Test (Too Many Variants Tested)",
-  CAC_PAYBACK: "True Gross-Margin Customer Payback",
-  COMPOUND_CHURN_RATE: "True Compounded Annual Customer Churn",
-  LTV_CAC_SANITY: "Customer Lifetime Value vs. Acquisition Cost",
-  RELATIVE_VS_PP_LIFT: "Misstated Percentage Lift",
-  CONCENTRATION_RATIO_CHECK: "High Single-Vendor / Customer Concentration",
-  BREAK_EVEN_VOLUME_CHECK: "Break-Even Volume & Contribution Margin",
-  MULTI_YEAR_COMPOUND_CHECK: "Compounded Multi-Year Growth / Decline",
-  MARGIN_VS_MARKUP_CHECK: "Markup Confused With Gross Margin",
-  NET_DOLLAR_RETENTION_CHECK: "Incorrect Net Dollar Retention (NDR)",
-  MRR_ARR_RUNRATE_MISMATCH: "Monthly Revenue (×12) Disagrees With Reported ARR",
-  ROI_PAYBACK_SANITY_CHECK: "Payback Period & Year-1 ROI Math Error",
-  QUEUE_CAPACITY_OVERLOAD_CHECK: "Workload Exceeds Team Capacity (Growing Backlog)",
-  RAW_RATIO_VS_CLAIMED_PCT_CHECK: "Stated Percentage Does Not Match Raw Count",
-  STACKED_PERCENT_TRAP: "Compounded Percentage / Stacked Discount Trap",
-  CONTRACT_NOTICE_WINDOW_CHECK: "Contract Auto-Renewal Notice Deadline Alert",
-  STAFFING_SHIFT_COVERAGE_CHECK: "24/7 Shift Staffing Impossible With Current Headcount",
-  CROSS_DOC_CONFLICT_CHECK: "Conflicting Terms Across Contract Sections"
+  SIMPSONS_PARADOX_TABLE: "Hidden Decline Masked by Mix Shift (Simpson's Paradox)"
 };
 
 function escHtml(s) {
@@ -798,7 +768,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPSer
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=f"Cubit {WEB_APP_VERSION} Local Web App (zero dependencies).")
+    parser = argparse.ArgumentParser(description=f"Cubit {WEB_APP_VERSION} Local Web App (In-Memory Pre-Check Desk).")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1 localhost only)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     parser.add_argument("--no-browser", action="store_true", help="Do not automatically open the browser tab")
