@@ -643,6 +643,23 @@ class TestRealWorldFinancialMathAndProseEdgeCases(unittest.TestCase):
         )
         self.assertEqual(cv.run_deterministic_verifiers(real_total_with_ids).checks, [])
 
+    def test_manufacturing_price_not_confused_with_sales_vs_cogs_negative_margin(self) -> None:
+        # Exact Microsoft Financial Sample column structure: Manufacturing Price is a unit cost, NOT selling price;
+        # negative-margin check must compare total Sales vs total COGS (catching only the 1 true loss row).
+        msft_like = (
+            "Segment,Units Sold,Manufacturing Price,Sale Price,Gross Sales,Sales,COGS,Profit\n"
+            "Government,1000,$3.00,$20.00,$20000,$20000,$10000,$10000\n"
+            "Midmarket,500,$10.00,$15.00,$7500,$7500,$5000,$2500\n"
+            "Enterprise,1000,$120.00,$125.00,$125000,$106250,$120000,-$13750\n"
+        )
+        rep = cv.run_deterministic_verifiers(msft_like)
+        nm_hits = [c for c in rep.checks if c.category == "TABLE_NEGATIVE_MARGIN_ROWS"]
+        self.assertEqual(len(nm_hits), 1)
+        self.assertEqual(nm_hits[0].details["count"], 1)
+        self.assertEqual(nm_hits[0].details["rows"], ["Enterprise"])
+        self.assertAlmostEqual(nm_hits[0].details["total_loss"], 13750.0, places=2)
+        self.assertIn("'COGS' exceeds 'Sales'", nm_hits[0].summary)
+
 
 if __name__ == "__main__":
     unittest.main()

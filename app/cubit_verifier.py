@@ -1072,72 +1072,115 @@ def verify_embedded_tables(text: str) -> list[VerificationCheck]:
                             )
                         )
 
-        # Check 8: Buried negative-margin / underwater rows (Unit Cost > Selling Price OR Cost > Revenue)
+        # Check 8: Buried negative-margin / underwater rows (matched strictly at the same scale:
+        # Total Sales/Revenue vs Total COGS/Cost, OR Unit/Sale Price vs Unit Cost — never mixing scales
+        # and never treating Manufacturing/Purchase Price as a selling price).
         if len(seg_rows) >= 2:
-            price_col: int | None = None
-            cost_col: int | None = None
+            tot_rev_col: int | None = None
+            tot_gross_rev_col: int | None = None
+            tot_cost_col: int | None = None
+            unit_price_col: int | None = None
+            unit_cost_col: int | None = None
+            _COST_SIDE_PRICE_KEYS = ("manufacturing", "purchase", "buy", "cost", "cogs", "wholesale", "supplier", "vendor", "landed")
+
             for c_idx in range(1, len(headers)):
                 if c_idx in mixed_curr_cols:
                     continue
-                h_low = h_lows[c_idx]
+                h_low = h_lows[c_idx].strip()
                 if "%" in h_low or any(k in h_low for k in ("rate", "pct", "percent", "ratio", "share", "mix", "margin")):
                     continue
-                if price_col is None and any(k in h_low for k in ("selling price", "unit price", "list price", "sale price", "price", "revenue")):
-                    if "cost" not in h_low and "cogs" not in h_low:
-                        price_col = c_idx
-                elif cost_col is None and any(k in h_low for k in ("unit cost", "var cost", "variable cost", "landed cost", "cogs", "cost")):
-                    if "price" not in h_low and "revenue" not in h_low and "total" not in h_low and "monthly" not in h_low:
-                        cost_col = c_idx
-            # Ensure price & cost are matched at the same unit scale (both unit-level OR both total-level)
+                is_unit_hdr = "unit" in h_low or "/" in h_low or "per " in h_low
+
+                # Total-scale revenue/sales column (prefer net 'Sales'/'Revenue' over 'Gross Sales')
+                if not is_unit_hdr and "price" not in h_low and "cost" not in h_low and "cogs" not in h_low:
+                    if h_low in ("sales", "net sales", "revenue", "net revenue", "total revenue", "total sales") or (
+                        "revenue" in h_low and "gross" not in h_low
+                    ):
+                        if tot_rev_col is None:
+                            tot_rev_col = c_idx
+                    elif "sales" in h_low or "revenue" in h_low:
+                        if tot_gross_rev_col is None:
+                            tot_gross_rev_col = c_idx
+
+                # Total-scale COGS / total cost column
+                if not is_unit_hdr and "price" not in h_low and "revenue" not in h_low and "sales" not in h_low:
+                    if tot_cost_col is None and any(k in h_low for k in ("cogs", "cost of goods", "total cost", "direct cost")):
+                        tot_cost_col = c_idx
+
+                # Unit-scale selling price column (strictly excludes manufacturing/purchase/cost price)
+                if unit_price_col is None and any(k in h_low for k in ("selling price", "unit price", "list price", "sale price", "price")):
+                    if not any(ck in h_low for ck in _COST_SIDE_PRICE_KEYS) and "revenue" not in h_low and "sales" not in h_low:
+                        unit_price_col = c_idx
+
+                # Unit-scale cost column
+                if unit_cost_col is None and (
+                    any(k in h_low for k in ("unit cost", "var cost", "variable cost", "landed cost", "manufacturing price", "purchase price"))
+                    or (
+                        "cost" in h_low
+                        and "cogs" not in h_low
+                        and "total" not in h_low
+                        and "monthly" not in h_low
+                        and "price" not in h_low
+                        and "revenue" not in h_low
+                    )
+                ):
+                    unit_cost_col = c_idx
+
+            if tot_rev_col is None:
+                tot_rev_col = tot_gross_rev_col
+
+            price_col: int | None = None
+            cost_col: int | None = None
+            p_is_tot = False
+            if tot_rev_col is not None and tot_cost_col is not None:
+                price_col, cost_col, p_is_tot = tot_rev_col, tot_cost_col, True
+            elif unit_price_col is not None and unit_cost_col is not None:
+                price_col, cost_col, p_is_tot = unit_price_col, unit_cost_col, False
+
             if price_col is not None and cost_col is not None:
-                p_is_tot = "revenue" in h_lows[price_col] or "total" in h_lows[price_col]
-                p_is_unit = "unit" in h_lows[price_col] or "/" in h_lows[price_col] or "per " in h_lows[price_col]
-                c_is_unit = "unit" in h_lows[cost_col] or "/" in h_lows[cost_col] or "per " in h_lows[cost_col]
-                c_is_tot = ("cogs" in h_lows[cost_col] and not c_is_unit) or "total" in h_lows[cost_col]
-                if not (p_is_tot and c_is_unit) and not (p_is_unit and c_is_tot):
-                    qty_col: int | None = None
-                    if not p_is_tot:
-                        for q_i in vol_cols:
-                            if q_i not in (price_col, cost_col) and any(k in h_lows[q_i] for k in ("unit", "qty", "quantity", "volume", "sold", "orders", "seats", "shipments", "count")):
-                                qty_col = q_i
-                                break
-                    underwater: list[tuple[float, str, float, float, float | None, float]] = []
-                    for r in seg_rows:
-                        if max(price_col, cost_col) < len(r):
-                            pv = parse_scaled_number(r[price_col])
-                            cv_r = parse_scaled_number(r[cost_col])
-                            if pv is not None and cv_r is not None and pv > 0 and cv_r > pv + 1e-6:
-                                loss_u = cv_r - pv
-                                qv = parse_scaled_number(r[qty_col]) if (qty_col is not None and qty_col < len(r)) else None
-                                tot_l = loss_u * qv if (qv is not None and qv > 0) else loss_u
-                                underwater.append((tot_l, (r[0] or "").strip("*_` "), pv, cv_r, qv, loss_u))
-                    if underwater:
-                        underwater.sort(key=lambda x: x[0], reverse=True)
-                        agg_loss = sum(x[0] for x in underwater)
-                        top_desc = "; ".join(
-                            (
-                                f"'{nm}' ({_fmt_money(pv)} vs {_fmt_money(cv_r)} = -{_fmt_money(lu)}/unit x {qv:,.0f} = -{_fmt_money(tl)})"
-                                if qv is not None
-                                else f"'{nm}' ({_fmt_money(pv)} vs {_fmt_money(cv_r)} = -{_fmt_money(lu)})"
-                            )
-                            for tl, nm, pv, cv_r, qv, lu in underwater[:5]
+                qty_col: int | None = None
+                if not p_is_tot:
+                    for q_i in vol_cols:
+                        if q_i not in (price_col, cost_col) and any(k in h_lows[q_i] for k in ("unit", "qty", "quantity", "volume", "sold", "orders", "seats", "shipments", "count")):
+                            qty_col = q_i
+                            break
+                underwater: list[tuple[float, str, float, float, float | None, float]] = []
+                for r in seg_rows:
+                    if max(price_col, cost_col) < len(r):
+                        pv = parse_scaled_number(r[price_col])
+                        cv_r = parse_scaled_number(r[cost_col])
+                        if pv is not None and cv_r is not None and pv > 0 and cv_r > pv + 1e-6:
+                            loss_u = cv_r - pv
+                            qv = parse_scaled_number(r[qty_col]) if (qty_col is not None and qty_col < len(r)) else None
+                            tot_l = loss_u * qv if (qv is not None and qv > 0) else loss_u
+                            underwater.append((tot_l, (r[0] or "").strip("*_` "), pv, cv_r, qv, loss_u))
+                if underwater:
+                    underwater.sort(key=lambda x: x[0], reverse=True)
+                    agg_loss = sum(x[0] for x in underwater)
+                    top_desc = "; ".join(
+                        (
+                            f"'{nm}' ({_fmt_money(pv)} vs {_fmt_money(cv_r)} = -{_fmt_money(lu)}/unit x {qv:,.0f} = -{_fmt_money(tl)})"
+                            if qv is not None
+                            else f"'{nm}' ({_fmt_money(pv)} vs {_fmt_money(cv_r)} = -{_fmt_money(lu)})"
                         )
-                        loss_note = f"; combined negative-margin loss = {_fmt_money(agg_loss)}" if qty_col is not None or len(underwater) >= 2 else ""
-                        checks.append(
-                            VerificationCheck(
-                                category="TABLE_NEGATIVE_MARGIN_ROWS",
-                                summary=(
-                                    f"Table {t_idx} contains {len(underwater)} underwater/negative-margin row(s) where "
-                                    f"'{headers[cost_col]}' exceeds '{headers[price_col]}': {top_desc}{loss_note}."
-                                ),
-                                details={
-                                    "table": t_idx,
-                                    "count": len(underwater),
-                                    "rows": [x[1] for x in underwater[:5]],
-                                    "total_loss": round(agg_loss, 2),
-                                },
-                            )
+                        for tl, nm, pv, cv_r, qv, lu in underwater[:5]
+                    )
+                    loss_note = f"; combined negative-margin loss = {_fmt_money(agg_loss)}" if qty_col is not None or len(underwater) >= 2 else ""
+                    checks.append(
+                        VerificationCheck(
+                            category="TABLE_NEGATIVE_MARGIN_ROWS",
+                            summary=(
+                                f"Table {t_idx} contains {len(underwater)} underwater/negative-margin row(s) where "
+                                f"'{headers[cost_col]}' exceeds '{headers[price_col]}': {top_desc}{loss_note}."
+                            ),
+                            details={
+                                "table": t_idx,
+                                "count": len(underwater),
+                                "rows": [x[1] for x in underwater[:5]],
+                                "total_loss": round(agg_loss, 2),
+                            },
                         )
+                    )
 
         # Record primary additive monetary total for Cross-Table Reconciliation (Check 9)
         if len(tables) >= 2 and len(seg_rows) >= 2 and not is_truncated_tbl and not is_multi_section:
