@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "cubit-tools": {
+      "command": "/path/to/cubit-enterprise/.venv/Scripts/python.exe",
+      "args": [
+        "/path/to/cubit-enterprise/app/cubit_mcp_server.py"
+      ],
+      "env": {
+        "CUBIT_MCP_ALLOWED_ROOT": "/path/to/your/documents"
+      }
+    }
+  }
+}
