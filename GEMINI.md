@@ -1,4 +1,3 @@
-@'
 # GEMINI.md — Cubit Enterprise Workspace Rules
 
 ## 1. Project Identity & Hard Boundaries
@@ -31,8 +30,3 @@ The project owner manages scope, architecture, and risk in plain English and doe
 ## 6. Zero Benchmark Theater
 - **No Teaching to the Test:** Never author evaluation prompts using exact trigger phrasing engineered to match internal rules, and never add rules solely to pass a synthetic suite.
 - **Honest Baselines & Judges:** Clearly label synthetic unit/fuzz suites as *regression tests*, not real-world accuracy. Any commercial accuracy benchmark must test uncurated real-world files, compare against tool-using baselines (not tool-less text models), and use a frontier-grade judge model.
-'@ | Set-Content -Path "GEMINI.md" -Encoding UTF8
-
-git add GEMINI.md
-git commit -m "Add workspace rules (GEMINI.md)"
-git status
